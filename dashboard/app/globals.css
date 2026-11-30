@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+/* ── BiloPay "Forest & Lime" design tokens ─────────────────────────────────
+   Use as Tailwind utilities: bg-forest, text-lime, border-line, font-display… */
+:root {
+  --background: #F3F0E8;
+  --foreground: #0D2B22;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-forest:   #0D2B22;
+  --color-forest-2: #143A2E;
+  --color-forest-3: #17402F;
+  --color-forest-line: #24493B;
+  --color-lime:     #C8F169;
+  --color-cream:    #F3F0E8;
+  --color-card:     #FFFFFF;
+  --color-line:     #E3DECF;   /* card border */
+  --color-rule:     #ECE8DB;   /* row separators */
+  --color-tint:     #FAF8F2;   /* table header */
+  --color-sand:     #DDD7C6;
+  --color-field:    #D9D3C1;   /* input border */
+  --color-ink:      #0D2B22;
+  --color-muted:    #5B6B63;
+
+  --color-success-bg: #DDF5B8;  --color-success-fg: #245511;
+  --color-pending-bg: #FFE7B0;  --color-pending-fg: #7A4B00;
+  --color-failed-bg:  #FFD9D1;  --color-failed-fg:  #9B1C0E;
+
+  --font-display: var(--font-bricolage), ui-sans-serif, system-ui, sans-serif;
+  --font-sans:    var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono:    var(--font-jetbrains), ui-monospace, monospace;
+
+  --radius-card: 24px;
+  --radius-hero: 28px;
+  --radius-field: 16px;
+  --radius-btn: 14px;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+/* Lime focus ring for keyboard users across the app */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid var(--color-lime);
+  outline-offset: 2px;
+}

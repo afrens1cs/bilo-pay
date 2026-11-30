@@ -1,0 +1,247 @@
+const axios = require('axios');
+
+// Email is sent via the Brevo HTTP API (port 443) — Railway blocks outbound SMTP,
+// but HTTPS works. Set BREVO_API_KEY and a verified BREVO_SENDER_EMAIL.
+const BREVO_API_KEY    = process.env.BREVO_API_KEY;
+const BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL || process.env.GMAIL_USER;
+
+// Parse a Nodemailer-style `from` (`"Name" <email>` or `email`) into name/email.
+function parseFrom(from) {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from || '');
+  if (m) return { name: m[1].trim() || undefined, email: m[2].trim() };
+  return { name: undefined, email: (from || BREVO_SENDER_EMAIL || '').trim() };
+}
+
+// Drop-in replacement for transporter.sendMail — same { from, replyTo, to,
+// subject, html, text, attachments } shape, delivered over HTTPS via Brevo.
+async function sendMail({ from, replyTo, to, subject, html, text, attachments, headers }) {
+  const parsed = parseFrom(from);
+  const payload = {
+    sender:  { email: BREVO_SENDER_EMAIL, name: parsed.name || 'BiloPay' },
+    to:      [{ email: to }],
+    subject,
+    htmlContent: html,
+  };
+  if (text) payload.textContent = text;   // plain-text part
+  if (headers) payload.headers = headers;
+  if (replyTo) {
+    payload.replyTo = { email: typeof replyTo === 'string' ? replyTo : replyTo.email };
+  }
+  if (attachments && attachments.length) {
+    payload.attachment = attachments.map((a) => ({
+      name:    a.filename,
+      content: (Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content)).toString('base64'),
+    }));
+  }
+  await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
+    headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
+    timeout: 20000,
+  });
+}
+
+function formatKES(amount) {
+  return `KES ${Number(amount).toLocaleString('en-KE')}`;
+}
+
+// ── Templates ─────────────────────────────────────────────────────────────────
+// React Email templates in backend/emails/, compiled to emails/dist/index.cjs by
+// `npm run build:emails` (runs automatically before start/dev/test and on deploy).
+// Loaded lazily so a missing build fails one email (callers treat that as
+// non-fatal), never the whole server.
+const TEMPLATES_PATH = require('path').join(__dirname, '..', '..', 'emails', 'dist', 'index.cjs');
+let templates;
+function T() {
+  if (!templates) templates = require(TEMPLATES_PATH);
+  return templates;
+}
+
+async function renderTemplate(name, props) {
+  const t = T();
+  return t.renderEmail(t.templates[name], props);   // { html, text }
+}
+
+// Logo comes from the same server as the email's links (APP_BASE_URL).
+function logoUrlFor(linkUrl) {
+  let base = process.env.APP_BASE_URL;
+  try { if (linkUrl) base = new URL(linkUrl).origin; } catch { /* keep APP_BASE_URL */ }
+  return T().assetUrl(base, 'assets/bilopay-mark@2x.png') || undefined;
+}
+
+// The "For" line: student names (schools), else the invoice's reference.
+function studentsOf(invoice) {
+  return (invoice.students || []).map((s) => s.studentName).filter(Boolean).join(', ') || invoice.reference || '';
+}
+
+// Line items plus the discount / credit rows the old emails showed.
+function itemsOf(invoice) {
+  const items = (invoice.lineItems || []).map((i) => ({ description: i.description, amount: Number(i.amount) || 0 }));
+  if (invoice.discountApplied > 0) items.push({ description: 'Discount applied', amount: -invoice.discountApplied });
+  if (invoice.creditApplied > 0)   items.push({ description: 'Credit applied',   amount: -invoice.creditApplied });
+  return items;
+}
+
+function validDate(v) {
+  const d = v && typeof v.toDate === 'function' ? v.toDate() : (v ? new Date(v) : null);
+  return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+}
+
+// ── Invoice email ─────────────────────────────────────────────────────────────
+
+async function sendInvoiceEmail({ biz, invoice, paymentUrl, pdfBuffer, updated = false }) {
+  if (!BREVO_API_KEY) {
+    console.warn('[Email] BREVO_API_KEY not set — skipping');
+    return;
+  }
+  const { html, text } = await renderTemplate('invoice', {
+    businessName:    biz.name || 'Your School',
+    businessAddress: biz.address,
+    businessPhone:   biz.phone,
+    invoiceNo:       invoice.invoiceNumber,
+    amountDue:       invoice.amountDue,
+    currency:        invoice.currency || 'KES',
+    issueDate:       validDate(invoice.issueDate ? `${invoice.issueDate}T09:00:00Z` : null) || validDate(invoice.createdAt) || new Date(),
+    dueDate:         invoice.dueDate || null,
+    billedTo:        { name: invoice.parentName, email: invoice.parentEmail, phone: invoice.parentPhone },
+    forLabel:        invoice.forLabel || 'For',
+    forValue:        studentsOf(invoice),
+    items:           itemsOf(invoice),
+    partialPayments: !!(invoice.partialPaymentAllowed || biz.allowPartialPayments),
+    minimumPayment:  invoice.minimumPayment || biz.minimumPartialPayment || null,
+    payUrl:          paymentUrl,
+    kraPin:          biz.kraPin,
+    logoUrl:         logoUrlFor(paymentUrl),
+    updated,
+  });
+  const mail = {
+    from:    `"${biz.name} via BiloPay" <${process.env.GMAIL_USER}>`,
+    replyTo: biz.replyToEmail || biz.email || process.env.GMAIL_USER,
+    to:      invoice.parentEmail,
+    subject: `${updated ? 'Updated invoice' : 'Invoice'} ${invoice.invoiceNumber} — ${formatKES(invoice.amountDue).replace(/ /g, ' ')} due from ${biz.name}`,
+    html,
+    text,
+  };
+  if (pdfBuffer) {
+    mail.attachments = [{
+      filename:    `Invoice-${invoice.invoiceNumber}.pdf`,
+      content:     pdfBuffer,
+      contentType: 'application/pdf',
+    }];
+  }
+  await sendMail(mail);
+  console.log(`[Email] Invoice ${invoice.invoiceNumber} sent to ${invoice.parentEmail}${pdfBuffer ? ' (with PDF)' : ''}`);
+}
+
+// ── Receipt email ─────────────────────────────────────────────────────────────
+
+async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, receiptUrl, paymentMethod = 'M-Pesa', paidAt = new Date(), referenceLabel }) {
+  if (!BREVO_API_KEY) {
+    console.warn('[Email] BREVO_API_KEY not set — skipping receipt');
+    return;
+  }
+  const { html, text } = await renderTemplate('receipt', {
+    businessName:       biz.name || 'Your School',
+    businessAddress:    biz.address,
+    businessPhone:      biz.phone,
+    amount:             amountPaid,
+    currency:           invoice.currency || 'KES',
+    paidAt,
+    mpesaReceiptNo:     receiptNumber,
+    referenceLabel,
+    invoiceNo:          invoice.invoiceNumber,
+    paidBy:             invoice.parentName,
+    forLabel:           invoice.forLabel || 'For',
+    forValue:           studentsOf(invoice),
+    paymentMethod,
+    totalInvoiceAmount: invoice.amountDue,
+    items:              itemsOf(invoice),
+    balanceDue:         Math.max(0, (invoice.amountDue || 0) - (invoice.amountPaid || 0)),
+    kraPin:             biz.kraPin,
+    receiptUrl,
+    logoUrl:            logoUrlFor(receiptUrl),
+  });
+  await sendMail({
+    from:    `"${biz.name} via BiloPay" <${process.env.GMAIL_USER}>`,
+    replyTo: biz.replyToEmail || biz.email || process.env.GMAIL_USER,
+    to:      invoice.parentEmail,
+    subject: `Payment confirmed — ${formatKES(amountPaid).replace(/ /g, ' ')} received · Receipt ${receiptNumber}`,
+    html,
+    text,
+  });
+  console.log(`[Email] Receipt ${receiptNumber} sent to ${invoice.parentEmail}`);
+}
+
+// ── Reminder email ────────────────────────────────────────────────────────────
+
+async function sendReminderEmail({ biz, invoice, paymentUrl, reminder, diffDays, unsubscribeUrl = null }) {
+  if (!BREVO_API_KEY) {
+    console.warn('[Email] BREVO_API_KEY not set — skipping reminder');
+    return { skipped: true };
+  }
+  const bizName   = biz.name || 'Your School';
+  const isOverdue = diffDays < 0;
+  const absDays   = Math.abs(diffDays);
+  const subject   = isOverdue
+    ? `[${bizName}] Payment overdue — Invoice ${invoice.invoiceNumber}`
+    : diffDays === 0
+      ? `[${bizName}] Invoice ${invoice.invoiceNumber} is due today`
+      : `[${bizName}] Friendly reminder — Invoice ${invoice.invoiceNumber} due in ${absDays} day${absDays === 1 ? '' : 's'}`;
+
+  const { html, text } = await renderTemplate('reminder', {
+    businessName: bizName,
+    invoiceNo:    invoice.invoiceNumber,
+    billedTo:     invoice.parentName,
+    balance:      (invoice.amountDue || 0) - (invoice.amountPaid || 0),
+    currency:     invoice.currency || 'KES',
+    dueDate:      invoice.dueDate || null,
+    diffDays,
+    payUrl:       paymentUrl,
+    logoUrl:      logoUrlFor(paymentUrl),
+    unsubscribeUrl,
+  });
+  await sendMail({
+    from:    `"${bizName} via BiloPay" <${process.env.GMAIL_USER}>`,
+    replyTo: biz.replyToEmail || biz.email || process.env.GMAIL_USER,
+    to:      invoice.parentEmail,
+    subject,
+    html,
+    text,
+    ...(unsubscribeUrl ? { headers: { 'List-Unsubscribe': `<${unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}),
+  });
+  console.log(`[Email] Reminder (${reminder.name}) sent to ${invoice.parentEmail} for ${invoice.invoiceNumber}`);
+}
+
+// ── Credit note email ─────────────────────────────────────────────────────────
+
+async function sendCreditNoteEmail({ biz, invoice, creditNote }) {
+  if (!BREVO_API_KEY) {
+    console.warn('[Email] BREVO_API_KEY not set — skipping');
+    return;
+  }
+  const bizName = biz?.name || 'Your School';
+  const { html, text } = await renderTemplate('creditNote', {
+    businessName:    bizName,
+    parentName:      invoice.parentName,
+    creditNoteNo:    creditNote.creditNoteNumber,
+    amount:          creditNote.amount,
+    invoiceNo:       invoice.invoiceNumber,
+    reason:          creditNote.reason,
+    cancelled:       invoice.status === 'cancelled',
+    newBalance:      Math.max(0, (invoice.amountDue || 0) - (invoice.amountPaid || 0)),
+    excess:          creditNote.excess || 0,
+    excessTreatment: creditNote.excessTreatment,
+    currency:        invoice.currency || 'KES',
+    logoUrl:         logoUrlFor(process.env.APP_BASE_URL),
+  });
+
+  await sendMail({
+    from:    `"${bizName} via BiloPay" <${process.env.GMAIL_USER}>`,
+    replyTo: biz?.replyToEmail || biz?.email || process.env.GMAIL_USER,
+    to:      invoice.parentEmail,
+    subject: `Credit note ${creditNote.creditNoteNumber} — ${formatKES(creditNote.amount)} on invoice ${invoice.invoiceNumber}`,
+    html,
+    text,
+  });
+  console.log(`[Email] Credit note ${creditNote.creditNoteNumber} sent to ${invoice.parentEmail}`);
+}
+
+module.exports = { sendMail, sendInvoiceEmail, sendReceiptEmail, sendReminderEmail, sendCreditNoteEmail };

@@ -1,0 +1,61 @@
+{
+  "name": "mpesa-integration",
+  "version": "1.0.0",
+  "description": "M-Pesa Daraja STK Push integration with GHL CRM sync",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "doppler run -- node src/server.js",
+    "start:cloud": "node src/server.js",
+    "dev": "doppler run -- nodemon src/server.js",
+    "dev:local": "nodemon src/server.js",
+    "start:local": "node src/server.js",
+    "test": "node --test test/unit/*.test.js",
+    "test:integration": "firebase emulators:exec --only firestore --project demo-bilohub \"node --test --test-concurrency=1 test/integration/*.test.js test/rules/*.test.js\"",
+    "test:all": "npm test && npm run test:integration",
+    "reconcile": "node src/scripts/reconcile.js",
+    "qb:backfill": "node src/scripts/qbBackfill.js",
+    "webhooks:retry": "node src/scripts/webhooksRetry.js",
+    "build:emails": "node scripts/build-emails.js",
+    "build": "npm run build:emails",
+    "prestart": "npm run build:emails --silent",
+    "prestart:cloud": "npm run build:emails --silent",
+    "prestart:local": "npm run build:emails --silent",
+    "predev": "npm run build:emails --silent",
+    "predev:local": "npm run build:emails --silent",
+    "pretest": "npm run build:emails --silent",
+    "pretest:integration": "npm run build:emails --silent",
+    "email:test": "npm run build:emails --silent && node scripts/send-test-emails.js",
+    "migrate": "node scripts/migrate.js",
+    "reconcile:stk": "node src/scripts/reconcileStk.js"
+  },
+  "engines": {
+    "node": "20.x"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@react-email/components": "1.0.12",
+    "@react-email/render": "2.3.1",
+    "@sentry/node": "10.76.2",
+    "axios": "^1.16.0",
+    "dotenv": "^17.4.2",
+    "esbuild": "0.28.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.5.1",
+    "express-validator": "^7.3.2",
+    "firebase-admin": "^13.8.0",
+    "node-cache": "^5.1.2",
+    "node-cron": "^4.2.1",
+    "pdfkit": "^0.18.0",
+    "qrcode-generator": "1.4.4",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "stripe": "^22.1.1"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.2",
+    "firebase": "12.13.0",
+    "nodemon": "^3.1.14"
+  }
+}

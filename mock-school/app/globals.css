@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+/* Acuemevo uses Angular Material's indigo theme on a light background. */
+@theme inline {
+  --color-primary: #3f51b5;
+  --color-primary-dark: #303f9f;
+  --color-tip: #c5cae9;
+  --color-klass: #dcb8de;
+  --color-klass-done: #b9e0bb;
+  --color-mpesa: #3aa335;
+  --font-sans: Roboto, Arial, sans-serif;
+}
+
+html, body {
+  background: #fafafa;
+  color: #212121;
+}

@@ -1,0 +1,120 @@
+rules_version = '2';
+
+// BiloPay Firestore security rules.
+//
+// The backend uses the Admin SDK, which BYPASSES these rules: every payment,
+// invoice, ledger, audit and integration write goes through the backend.
+// These rules only govern the dashboard (client SDK). Principle: a signed-in
+// school can READ its own data and EDIT its own settings — nothing else.
+// Any change here needs a matching test in backend/test/rules/.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn()    { return request.auth != null; }
+    function isOwner(uid)  { return signedIn() && request.auth.uid == uid; }
+    function changed()     { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function optString(d, k, max) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= max); }
+    function optBool(d, k)        { return !(k in d) || d[k] is bool; }
+
+    // Settings a school may edit from the dashboard (signup, onboarding, Settings).
+    // M-Pesa credentials (shortcode, passkey, account type/number) are NOT here:
+    // they go through PUT /api/business/mpesa so the passkey is encrypted and
+    // the change audited. Reminder rules go through PUT /api/business/reminders
+    // (validated and audited).
+    function editableKeys() {
+      return [
+        'displayName', 'name', 'address', 'phone', 'email', 'replyToEmail', 'emailFromName',
+        'kraPin', 'country', 'state', 'city', 'zip', 'website', 'logoUrl', 'invoiceLayout',
+        'ghlLocationId',
+        'allowPartialPayments', 'minimumPartialPayment', 'cardPaymentsEnabled',
+        'isActive', 'updatedAt'
+      ];
+    }
+
+    function validSettings(d) {
+      return optString(d, 'name', 200) && optString(d, 'email', 320) && optString(d, 'replyToEmail', 320)
+        && optString(d, 'shortcode', 20) && optString(d, 'passkey', 200) && optString(d, 'accountNumber', 40)
+        && optString(d, 'logoUrl', 2000) && optString(d, 'website', 500)
+        && (!('accountType' in d) || d.accountType in ['paybill', 'till'])
+        && optBool(d, 'allowPartialPayments') && optBool(d, 'cardPaymentsEnabled')
+        && (!('minimumPartialPayment' in d) || d.minimumPartialPayment == null
+            || (d.minimumPartialPayment is number && d.minimumPartialPayment >= 0))
+        && (!('reminders' in d) || (d.reminders is list && d.reminders.size() <= 20));
+    }
+
+    // School profile.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      // Signup creates a bare profile; nothing payment-related, not yet active.
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'email', 'businessId', 'createdAt'])
+        && request.resource.data.uid == uid
+        && !('isActive' in request.resource.data);
+
+      // Only allowlisted settings. `isActive` may be set by the school just once
+      // (finishing onboarding); after that only BiloPay can change it, so a
+      // suspended school can't re-activate itself.
+      allow update: if isOwner(uid)
+        && changed().hasOnly(editableKeys())
+        && validSettings(request.resource.data)
+        && (!('isActive' in changed())
+            || (!('isActive' in resource.data) && request.resource.data.isActive == true));
+
+      allow delete: if false;
+
+      // Payment history: written only by the backend.
+      match /transactions/{txId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+      match /audit/{entryId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+      // Customers (totals computed by the backend), recurring schedules and
+      // CSV imports: owner reads, backend writes.
+      match /customers/{customerId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+      match /recurring/{scheduleId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+      match /imports/{importId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+      // Refund records (BiloPay never moves the money; the business does).
+      match /refunds/{refundId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+    }
+
+    // Invoices and their payment ledger: owner reads, backend writes.
+    match /invoices/{invoiceId} {
+      allow read: if signedIn() && resource.data.businessId == request.auth.uid;
+      allow write: if false;
+
+      match /payments/{paymentId} {
+        allow read: if signedIn()
+          && get(/databases/$(database)/documents/invoices/$(invoiceId)).data.businessId == request.auth.uid;
+        allow write: if false;
+      }
+      // Reminders sent for this invoice (email/SMS log).
+      match /reminders/{reminderId} {
+        allow read: if signedIn()
+          && get(/databases/$(database)/documents/invoices/$(invoiceId)).data.businessId == request.auth.uid;
+        allow write: if false;
+      }
+    }
+
+    // Everything else (counters, tokens, integration keys, credit notes,
+    // family credits, checkout index, audit logs) is backend-only.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

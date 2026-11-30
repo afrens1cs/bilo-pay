@@ -1,0 +1,133 @@
+// QuickBooks catch-up: after a school connects QuickBooks, push everything that
+// happened before (invoices, credit notes, family-credit use, payments) in
+// date order, so QuickBooks ends up matching BiloPay.
+//
+// Safe to re-run: invoices/credit notes are skipped once they have a QB id,
+// payments once their ledger entry (or transaction) is marked qbSyncedAt, and
+// every create carries an Intuit requestid. A failure stops only that
+// invoice's remaining steps; re-running picks up where it stopped.
+
+const { db } = require('../config/firebase');
+const { runQBOp, errText } = require('./qbSync');
+const { receiptDocId } = require('../lib/money');
+
+const METHOD_LABEL = { mpesa: 'M-Pesa', pesapal: 'Card/Bank Transfer (Pesapal)' };
+const millis = (ts) => (ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0);
+
+async function isConnected(businessId) {
+  return (await db.collection('quickbooks_tokens').doc(businessId).get()).exists;
+}
+
+// Returns [{ group, op, args, label, at }] in the order they must run.
+async function planBackfill(businessId) {
+  const steps = [];
+  const invSnap = await db.collection('invoices').where('businessId', '==', businessId).get();
+  const invoices = invSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+    .sort((a, b) => millis(a.createdAt) - millis(b.createdAt));
+
+  for (const inv of invoices) {
+    const group = inv.invoiceNumber || inv.id;
+    if (!inv.parentEmail) continue; // nothing to bill in QB
+
+    const ledger = (await inv.ref.collection('payments').get()).docs
+      .map((d) => ({ id: d.id, path: d.ref.path, ...d.data() }));
+    const creditNotes = (await db.collection('credit_notes').where('invoiceId', '==', inv.id).get()).docs
+      .map((d) => ({ id: d.id, ...d.data() }));
+    const legacyPaid = ledger.length === 0 && Number(inv.amountPaid) > 0 && inv.receiptNumber;
+    const hasHistory = ledger.length > 0 || creditNotes.length > 0 || legacyPaid;
+
+    // An unpaid invoice that was cancelled and never reached QB stays out of it.
+    if (inv.status === 'cancelled' && !hasHistory && !inv.qbInvoiceId) continue;
+
+    if (!inv.qbInvoiceId) {
+      steps.push({ group, op: 'create', args: { invoiceId: inv.id }, label: `Invoice ${group} (KES ${inv.totalAmount ?? inv.amountDue})`, at: millis(inv.createdAt) });
+    }
+    if ((inv.creditsApplied || []).some((u) => !u.qbPaymentId)) {
+      steps.push({ group, op: 'applyCredit', args: { invoiceId: inv.id }, label: `Family credit applied to ${group}`, at: millis(inv.createdAt) });
+    }
+
+    const events = [];
+    for (const cn of creditNotes) {
+      const done = cn.qbCreditMemoId
+        && (!(cn.applied > 0) || cn.qbApplicationId)
+        && (!(cn.excessTreatment === 'refund' && cn.excess > 0) || cn.qbRefundReceiptId);
+      if (!done) events.push({ group, op: 'creditNote', args: { creditNoteId: cn.id }, label: `Credit note ${cn.creditNoteNumber} on ${group} (KES ${cn.amount})`, at: millis(cn.createdAt) });
+    }
+    for (const p of ledger) {
+      if (p.qbSyncedAt) continue;
+      events.push({
+        group, op: 'payment', at: millis(p.createdAt),
+        label: `Payment ${p.receiptNumber} on ${group} (KES ${p.amount})`,
+        args: {
+          businessId, invoiceId: inv.id, email: inv.parentEmail, name: inv.parentName || null,
+          amount: p.amount, currency: inv.currency || 'KES', receiptNumber: p.receiptNumber,
+          paymentMethod: METHOD_LABEL[p.method] || 'M-Pesa', markPath: p.path,
+        },
+      });
+    }
+    if (legacyPaid && !inv.qbSyncedAt) {
+      // Paid before the ledger existed: one payment for the amount on record.
+      events.push({
+        group, op: 'payment', at: millis(inv.paidAt) || millis(inv.updatedAt),
+        label: `Payment ${inv.receiptNumber} on ${group} (KES ${inv.amountPaid}, recorded before the ledger)`,
+        args: {
+          businessId, invoiceId: inv.id, email: inv.parentEmail, name: inv.parentName || null,
+          amount: Number(inv.amountPaid), currency: inv.currency || 'KES', receiptNumber: inv.receiptNumber,
+          paymentMethod: 'M-Pesa', markPath: inv.ref.path,
+        },
+      });
+    }
+    events.sort((a, b) => a.at - b.at).forEach((e) => steps.push(e));
+  }
+
+  // M-Pesa payments not tied to an invoice → Sales Receipts.
+  const txSnap = await db.collection('users').doc(businessId).collection('transactions')
+    .where('status', '==', 'success').get();
+  txSnap.docs
+    .map((d) => ({ path: d.ref.path, ...d.data() }))
+    .filter((t) => !t.invoiceId && t.customerEmail && t.receiptNumber && !t.qbSyncedAt)
+    .sort((a, b) => millis(a.completedAt) - millis(b.completedAt))
+    .forEach((t) => steps.push({
+      group: `receipt ${t.receiptNumber}`, op: 'payment', at: millis(t.completedAt),
+      label: `Sales receipt ${t.receiptNumber} (KES ${t.paidAmount ?? t.amount}, no invoice)`,
+      args: {
+        businessId, invoiceId: null, email: t.customerEmail, name: t.customerName || null,
+        amount: t.paidAmount ?? t.amount, currency: 'KES', receiptNumber: t.receiptNumber,
+        lineItems: [{ description: t.accountRef || 'Payment', amount: t.paidAmount ?? t.amount }],
+        paymentMethod: 'M-Pesa', markPath: t.path,
+      },
+    }));
+
+  return steps;
+}
+
+// apply=false → plan only (dry run). Returns { steps, done, failed, skipped }.
+async function runBackfill(businessId, { apply = false, log = console.log } = {}) {
+  if (!businessId) throw new Error('businessId is required');
+  if (!(await isConnected(businessId))) {
+    throw new Error(`Business ${businessId} has not connected QuickBooks — connect it on the dashboard first`);
+  }
+  const steps = await planBackfill(businessId);
+  const result = { steps: steps.length, done: 0, failed: [], skipped: 0 };
+  if (!apply) {
+    steps.forEach((s, i) => log(`  ${String(i + 1).padStart(3)}. [${s.op}] ${s.label}`));
+    return result;
+  }
+
+  const brokenGroups = new Set();
+  for (const s of steps) {
+    if (brokenGroups.has(s.group)) { result.skipped += 1; continue; }
+    try {
+      await runQBOp(s.op, s.args);
+      result.done += 1;
+      log(`  ✓ ${s.label}`);
+    } catch (e) {
+      brokenGroups.add(s.group);
+      result.failed.push({ op: s.op, label: s.label, error: errText(e) });
+      log(`  ✗ ${s.label}: ${errText(e)}`);
+    }
+  }
+  return result;
+}
+
+module.exports = { planBackfill, runBackfill };

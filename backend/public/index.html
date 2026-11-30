@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BiloPay · Pay with M-Pesa</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <style>
+    /* ── BiloPay "Forest & Lime" tokens ─────────────────────────────────── */
+    :root {
+      --forest: #0D2B22; --forest-2: #143A2E; --forest-3: #17402F; --forest-line: #24493B;
+      --lime: #C8F169; --cream: #F3F0E8; --card: #FFFFFF; --line: #E3DECF;
+      --field: #D9D3C1; --ink: #0D2B22; --muted: #5B6B63;
+      --success-bg: #DDF5B8; --success-fg: #245511;
+      --pending-bg: #FFE7B0; --pending-fg: #7A4B00;
+      --failed-bg:  #FFD9D1; --failed-fg:  #9B1C0E;
+      --on-dark-muted: rgba(255,255,255,.78);
+      --font-display: 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
+      --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { background: var(--cream); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    .hidden { display: none !important; }
+    .mono { font-family: var(--font-mono); font-weight: 500; }
+    :where(a, button, input):focus-visible { outline: 3px solid var(--lime); outline-offset: 2px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid rgba(200,241,105,.35); border-top-color: var(--lime); animation: spin .8s linear infinite; flex-shrink: 0; }
+    .spinner-dark { border-color: rgba(13,43,34,.18); border-top-color: var(--forest); }
+    .spinner-pending { width: 28px; height: 28px; border-width: 3px; border-color: rgba(122,75,0,.25); border-top-color: var(--pending-fg); }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }
+
+    /* Loading + error states */
+    .center-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .loading { text-align: center; color: var(--muted); }
+    .loading .spinner { width: 40px; height: 40px; border-width: 4px; margin: 0 auto 12px; }
+    .error-card { background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 40px 28px; max-width: 400px; width: 100%; text-align: center; }
+    .error-card svg { width: 48px; height: 48px; color: var(--pending-fg); }
+    .error-card h2 { font-family: var(--font-display); font-weight: 800; font-size: 26px; line-height: 1.15; margin: 16px 0 8px; }
+    .error-card p { color: var(--muted); margin: 0; }
+
+    /* ── Split layout ───────────────────────────────────────────────────── */
+    .checkout { min-height: 100vh; display: flex; flex-wrap: wrap; }
+
+    /* CheckoutSummary (left, forest) */
+    .summary { position: relative; overflow: hidden; background: var(--forest); color: #fff; flex: 1 1 440px; min-width: 0; padding: 56px; display: flex; flex-direction: column; gap: 40px; }
+    .summary > *:not(.summary-bg) { position: relative; z-index: 1; }
+    /* Background photo + forest scrim. Plain link: solid behind the text at the top,
+       clearing below so the photo shows. Invoice: an even 86% tint so every line of
+       invoice text keeps strong contrast (≈9:1 for white even over the brightest pixels). */
+    .summary-bg { position: absolute; inset: 0; pointer-events: none; }
+    .summary-photo { width: 100%; height: 100%; object-fit: cover; object-position: 55% center; }
+    .summary-scrim { background:
+        linear-gradient(to top, rgba(13,43,34,.85), rgba(13,43,34,0) 18%),
+        linear-gradient(to bottom, #0D2B22 0%, #0D2B22 15%, rgba(13,43,34,.75) 40%, rgba(13,43,34,0) 70%); }
+    /* Stacked (phones): the panel is short, so text overlaps the photo everywhere → even tint. */
+    .summary.has-invoice .summary-scrim { background:
+        linear-gradient(to bottom, rgba(13,43,34,.94), rgba(13,43,34,.86) 30%, rgba(13,43,34,.86) 70%, rgba(13,43,34,.96)); }
+    .biz { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .logo-tile { width: 52px; height: 52px; border-radius: 16px; background: var(--lime); color: var(--forest); font-family: var(--font-display); font-weight: 800; font-size: 20px; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+    .logo-tile img { width: 100%; height: 100%; object-fit: contain; padding: 6px; }
+    .biz-name { font-family: var(--font-display); font-weight: 800; font-size: 22px; line-height: 1.15; margin: 0; overflow-wrap: anywhere; }
+    .biz-tagline { margin: 2px 0 0; font-size: 14px; color: var(--on-dark-muted); }
+    .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--on-dark-muted); margin: 0; }
+    .inv-number { font-family: var(--font-mono); font-weight: 500; font-size: 30px; line-height: 1.2; margin: 8px 0 0; overflow-wrap: anywhere; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 700; margin-top: 12px; }
+    .pill svg { width: 14px; height: 14px; }
+    .pill-failed { background: var(--failed-bg); color: var(--failed-fg); }
+    .due-note { display: block; margin-top: 10px; font-size: 14px; color: var(--on-dark-muted); }
+    .bill-to { margin-top: 32px; }
+    .bill-name { font-weight: 700; font-size: 20px; margin: 6px 0 0; overflow-wrap: anywhere; }
+    .bill-for { margin: 4px 0 0; color: var(--on-dark-muted); font-size: 15px; }
+    .generic-note { color: var(--on-dark-muted); font-size: 17px; max-width: 34ch; margin: 0; }
+    .summary-bottom { margin-top: auto; }
+    .lines { width: 100%; border-collapse: collapse; font-size: 15px; }
+    .lines td { padding: 12px 0; color: rgba(255,255,255,.88); vertical-align: top; }
+    .lines tr + tr td { border-top: 1px solid var(--forest-line); }
+    .lines td:last-child { text-align: right; white-space: nowrap; font-weight: 700; color: #fff; padding-left: 16px; }
+    .lines tr.credit td { color: var(--lime); }
+    .paid-row { display: flex; justify-content: space-between; gap: 16px; font-size: 15px; padding: 12px 0; border-top: 1px solid var(--forest-line); color: rgba(255,255,255,.88); }
+    .paid-row span:last-child { color: var(--lime); font-weight: 700; }
+    .total-block { border-top: 1px solid var(--forest-line); padding-top: 20px; margin-top: 4px; }
+    .big-amount { display: flex; align-items: baseline; gap: 10px; margin: 10px 0 0; font-family: var(--font-display); font-weight: 800; line-height: 1; }
+    .big-amount .cur { font-size: 22px; color: #fff; }
+    .big-amount .num { font-size: clamp(44px, 13vw, 64px); color: var(--lime); letter-spacing: -.02em; overflow-wrap: anywhere; }
+    .partial-note { margin: 12px 0 0; font-size: 14px; color: var(--on-dark-muted); }
+
+    /* CheckoutForm (right, cream) */
+    .pay { flex: 1 1 440px; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 56px 24px; }
+    .pay-inner { width: 100%; max-width: 440px; }
+    .title { font-family: var(--font-display); font-weight: 800; font-size: clamp(32px, 8vw, 40px); line-height: 1.05; letter-spacing: -.02em; margin: 0; }
+    .lead { color: var(--muted); margin: 12px 0 28px; }
+    .tabs { display: flex; gap: 4px; padding: 4px; background: #E9E4D6; border-radius: 18px; margin-bottom: 24px; }
+    .tab { flex: 1; min-height: 44px; border: 0; border-radius: 14px; background: transparent; font: 700 15px var(--font-sans); color: var(--muted); cursor: pointer; padding: 0 10px; }
+    .tab:hover { color: var(--ink); }
+    .tab.active { background: var(--forest); color: var(--lime); }
+    .field { margin-bottom: 20px; }
+    .field label { display: block; font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+    .field label .opt { font-weight: 400; color: var(--muted); }
+    .input { width: 100%; min-height: 54px; padding: 12px 16px; border: 1.5px solid var(--field); border-radius: 16px; background: var(--card); font: 400 17px var(--font-sans); color: var(--ink); transition: border-color .15s; }
+    .input.mono { font-family: var(--font-mono); font-weight: 500; letter-spacing: .02em; }
+    .input::placeholder { color: var(--muted); opacity: .8; }
+    .input:focus { outline: 3px solid var(--lime); outline-offset: 1px; border-color: var(--forest); }
+    .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+    .btn-primary { width: 100%; height: 58px; border: 0; border-radius: 18px; background: var(--forest); color: var(--lime); font: 700 17px var(--font-sans); display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer; transition: background .15s, transform .1s; }
+    .btn-primary:hover { background: var(--forest-2); }
+    .btn-primary:active { transform: scale(.99); }
+    .btn-primary:disabled { cursor: progress; background: var(--forest-3); }
+    .btn-primary svg { width: 20px; height: 20px; }
+    .amount-display { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+    .amount-display span:first-child { color: var(--muted); font-weight: 500; }
+    .amount-display span:last-child { font-family: var(--font-display); font-weight: 800; font-size: 22px; }
+    .chips { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin-top: 16px; }
+    .chips .label { font-size: 13px; color: var(--muted); }
+    .chip { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+    .secure { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--muted); margin: 12px 0 0; }
+    .secure svg { width: 14px; height: 14px; }
+
+    /* Result states */
+    .status { margin-top: 20px; padding: 20px; border-radius: 20px; display: flex; gap: 14px; align-items: flex-start; }
+    .status-pending, .status-warning { background: var(--pending-bg); color: var(--pending-fg); }
+    .status-success { background: var(--success-bg); color: var(--success-fg); }
+    .status-error { background: var(--failed-bg); color: var(--failed-fg); }
+    .status-icon { flex-shrink: 0; display: flex; }
+    .status-icon svg { width: 28px; height: 28px; }
+    .status-body { min-width: 0; flex: 1; }
+    .status-msg { font-family: var(--font-display); font-weight: 800; font-size: 20px; line-height: 1.2; margin: 2px 0 0; }
+    .status-sub { margin: 4px 0 0; font-size: 15px; overflow-wrap: anywhere; }
+    .btn-secondary { margin-top: 14px; width: 100%; min-height: 44px; border: 1.5px solid currentColor; background: transparent; border-radius: 14px; font: 700 15px var(--font-sans); color: inherit; cursor: pointer; }
+    .btn-secondary:hover { background: rgba(255,255,255,.4); }
+    .btn-link { margin-top: 6px; width: 100%; min-height: 44px; border: 0; background: transparent; font: 700 15px var(--font-sans); color: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+    .settled { background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 28px 24px; text-align: center; }
+    .settled-title { font-family: var(--font-display); font-weight: 800; font-size: 24px; margin: 0; }
+    .settled-sub { color: var(--muted); margin: 6px 0 0; }
+    .footer { margin: 32px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
+    .footer strong { color: var(--ink); }
+
+    /* Stacked (mobile): don't stretch rows to fill the screen */
+    @media (max-width: 899px) {
+      .checkout { align-content: flex-start; }
+      .summary .summary-scrim { background: linear-gradient(to bottom, rgba(13,43,34,.94), rgba(13,43,34,.86) 30%, rgba(13,43,34,.86) 70%, rgba(13,43,34,.96)); }
+    }
+    @media (max-width: 600px) {
+      .summary { padding: 32px 20px; gap: 32px; }
+      .pay { padding: 32px 16px 40px; }
+      .inv-number { font-size: 24px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Loading -->
+  <div id="loading" class="center-screen" role="status">
+    <div class="loading"><div class="spinner spinner-dark"></div><p>Loading…</p></div>
+  </div>
+
+  <!-- Payment (split layout) -->
+  <div id="payment-card" class="hidden checkout">
+
+    <!-- ── CheckoutSummary ─────────────────────────────────────────────── -->
+    <aside class="summary" aria-label="Payment summary">
+      <img class="summary-bg summary-photo" aria-hidden="true" alt="" decoding="async"
+        src="/assets/bilopay-1400.jpg"
+        srcset="/assets/bilopay-800.jpg 800w, /assets/bilopay-1400.jpg 1400w"
+        sizes="(min-width: 900px) 50vw, 100vw">
+      <div class="summary-bg summary-scrim" aria-hidden="true"></div>
+
+      <div class="biz">
+        <div class="logo-tile">
+          <span id="biz-logo-placeholder" aria-hidden="true">B</span>
+          <img id="biz-logo-img" class="hidden" src="" alt="">
+        </div>
+        <div style="min-width:0">
+          <p id="biz-name" class="biz-name">Pay Securely</p>
+          <p id="biz-tagline" class="biz-tagline">Secure payment</p>
+        </div>
+      </div>
+
+      <p id="summary-generic" class="generic-note">Pay securely with M-Pesa. You will get a prompt on your phone to confirm.</p>
+
+      <!-- Invoice summary -->
+      <div id="invoice-summary" class="hidden" style="display:flex;flex-direction:column;gap:40px;flex:1">
+        <div>
+          <p class="eyebrow">Invoice</p>
+          <p id="inv-number" class="inv-number"></p>
+          <span id="inv-due-date" class="hidden"></span>
+
+          <div class="bill-to">
+            <p class="eyebrow">Bill to</p>
+            <p id="inv-parent-name" class="bill-name"></p>
+            <p id="inv-students" class="bill-for"></p>
+          </div>
+        </div>
+
+        <div class="summary-bottom">
+          <table class="lines" id="inv-line-items"><tbody></tbody></table>
+          <div id="inv-paid-row" class="hidden paid-row">
+            <span>Already paid</span>
+            <span id="inv-paid-amount"></span>
+          </div>
+          <div class="total-block">
+            <p id="inv-total-label" class="eyebrow">Total due</p>
+            <p id="inv-total-amount" class="big-amount"></p>
+            <p id="inv-partial-note" class="hidden partial-note"></p>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ── CheckoutForm ────────────────────────────────────────────────── -->
+    <main class="pay">
+      <div class="pay-inner">
+
+        <!-- Settled (paid / cancelled) invoice -->
+        <div id="settled-note" class="hidden settled">
+          <p id="settled-title" class="settled-title"></p>
+          <p id="settled-sub" class="settled-sub"></p>
+        </div>
+
+        <div id="pay-section">
+          <h1 id="pay-title" class="title">Pay with M-Pesa</h1>
+          <p id="pay-lead" class="lead">You will get an STK prompt on your phone. Enter your PIN to finish.</p>
+
+          <!-- Method tabs -->
+          <div id="method-tabs" class="hidden tabs" role="group" aria-label="Payment method">
+            <button id="tab-mpesa" type="button" onclick="switchTab('mpesa')" class="tab active">M-Pesa</button>
+            <button id="tab-card"  type="button" onclick="switchTab('card')"  class="tab">Card / Bank Transfer</button>
+          </div>
+
+          <!-- M-Pesa form -->
+          <div id="mpesa-form">
+            <div class="field">
+              <label for="phone">M-Pesa phone number</label>
+              <input id="phone" class="input mono" type="tel" placeholder="0712 345 678" autocomplete="tel" inputmode="tel" aria-describedby="phone-hint">
+              <p id="phone-hint" class="hint">Safaricom number that will receive the prompt</p>
+            </div>
+            <div class="field" id="email-field">
+              <label for="mpesa-email">Email <span id="email-optional" class="opt">(optional, for receipt)</span></label>
+              <input id="mpesa-email" class="input" type="email" placeholder="you@example.com" autocomplete="email">
+            </div>
+            <div class="field" id="amount-field">
+              <label for="amount">Amount (KES)</label>
+              <input id="amount" class="input" type="number" min="1" max="150000" placeholder="1000" inputmode="numeric" aria-describedby="amount-hint">
+              <p id="amount-hint" class="hint hidden"></p>
+            </div>
+            <button id="mpesa-pay-btn" type="button" onclick="submitMpesa()" class="btn-primary"></button>
+          </div>
+
+          <!-- Pesapal (Card / Bank Transfer) form -->
+          <div id="card-form" class="hidden">
+            <div id="psp-amount-display" class="amount-display">
+              <span>Amount</span>
+              <span id="psp-amount-text"></span>
+            </div>
+
+            <div id="psp-amount-field" class="hidden field">
+              <label for="psp-amount-input">Amount (KES)</label>
+              <input id="psp-amount-input" class="input" type="number" min="1" placeholder="1000" inputmode="numeric" aria-describedby="psp-amount-hint">
+              <p id="psp-amount-hint" class="hint hidden"></p>
+            </div>
+
+            <button id="psp-pay-btn" type="button" onclick="submitPesapal()" class="btn-primary"></button>
+
+            <div class="chips">
+              <span class="label">Accepts:</span>
+              <span class="chip">Visa</span><span class="chip">Mastercard</span><span class="chip">M-Pesa</span>
+              <span class="chip">Bank Transfer</span><span class="chip">Airtel</span>
+            </div>
+            <p class="secure">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              Secured by Pesapal · PCI DSS compliant
+            </p>
+          </div>
+
+          <!-- Status box -->
+          <div id="status-box" class="hidden status" role="status" aria-live="polite">
+            <div id="status-icon" class="status-icon"></div>
+            <div class="status-body">
+              <p id="status-msg" class="status-msg"></p>
+              <p id="status-sub" class="status-sub"></p>
+              <button id="retry-btn" type="button" onclick="tryAgain()" class="hidden btn-secondary">Try again</button>
+              <button id="change-number-btn" type="button" onclick="resetForm()" class="hidden btn-link">Use a different number</button>
+            </div>
+          </div>
+        </div>
+
+        <p class="footer">Secured by <strong>BiloPay</strong></p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Error card -->
+  <div id="error-card" class="hidden center-screen">
+    <div class="error-card">
+      <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>
+      </svg>
+      <h2>Payment link not found</h2>
+      <p id="error-msg">This link may be invalid or expired.</p>
+    </div>
+  </div>
+
+  <script>
+    let pollTimer   = null;
+    let invoiceData = null;
+    let bizConfig   = null;
+    let activeTab   = 'mpesa';
+
+    const params       = new URLSearchParams(window.location.search);
+    const businessId   = params.get('businessId') || '';
+    const presetAmount = params.get('amount');
+    const presetDesc   = params.get('description') || 'Payment';
+    const invoiceId    = params.get('invoiceId')   || null;
+    const ghlInvoiceId = params.get('ghlInvoiceId')|| null;
+    const ghlContactId = params.get('ghlContactId')|| null;
+    const methodParam  = params.get('method');
+    const presetEmail  = params.get('email')       || null;
+    const presetPhone  = params.get('phone')       || null;
+
+    function fmtKES(n) { return 'KES ' + Number(n).toLocaleString('en-KE'); }
+    function escHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    // ── UI helpers (visual only) ─────────────────────────────────────────────
+    const ICON = {
+      arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+      card:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h2M11 15h2"/></svg>',
+      check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>',
+      x:     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg>',
+      alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></svg>',
+      clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    };
+    const MPESA_BTN_HTML   = '<span>Pay with M-Pesa</span>' + ICON.arrow;
+    const MPESA_BTN_BUSY   = '<span class="spinner" aria-hidden="true"></span><span>Sending prompt…</span>';
+    const PSP_BTN_HTML     = ICON.card + '<span>Pay with Card or Bank Transfer</span>';
+    const PSP_BTN_BUSY     = '<span class="spinner" aria-hidden="true"></span><span>Redirecting…</span>';
+
+    function setMpesaBtn(busy) {
+      const btn = document.getElementById('mpesa-pay-btn');
+      btn.disabled = busy;
+      btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+      btn.innerHTML = busy ? MPESA_BTN_BUSY : MPESA_BTN_HTML;
+    }
+    function setBigAmount(el, n) {
+      el.innerHTML = '<span class="cur">KES</span><span class="num">' + Number(n).toLocaleString('en-KE') + '</span>';
+    }
+    function initials(name) {
+      const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return 'B';
+      return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
+    }
+    setMpesaBtn(false);
+    document.getElementById('psp-pay-btn').innerHTML = PSP_BTN_HTML;
+
+    // ── Init ─────────────────────────────────────────────────────────────────
+
+    async function init() {
+      try {
+        const cfgRes  = await fetch('/api/payment/config/' + businessId);
+        const cfgData = await cfgRes.json();
+        if (!cfgData.success) throw new Error('business_not_found');
+        bizConfig = cfgData;
+
+        document.getElementById('biz-name').textContent = cfgData.businessName || 'Pay Securely';
+        document.getElementById('biz-logo-placeholder').textContent = initials(cfgData.businessName);
+
+        if (cfgData.businessLogoUrl) {
+          const img = document.getElementById('biz-logo-img');
+          img.src = cfgData.businessLogoUrl;
+          img.alt = (cfgData.businessName || 'Business') + ' logo';
+          img.classList.remove('hidden');
+          document.getElementById('biz-logo-placeholder').classList.add('hidden');
+        }
+
+        if (invoiceId) {
+          try {
+            const invRes  = await fetch('/api/invoices/' + invoiceId);
+            const invData = await invRes.json();
+            if (invData.success) { invoiceData = invData; renderInvoice(invData); }
+          } catch {}
+        }
+
+        if (!invoiceData && presetAmount) document.getElementById('amount').value = presetAmount;
+        if (presetPhone) document.getElementById('phone').value = presetPhone;
+
+        let resolvedEmail = presetEmail || (invoiceData?.parentEmail) || null;
+        if (!resolvedEmail && ghlInvoiceId) {
+          try {
+            const r = await fetch(`/api/payment/invoice-info?ghlInvoiceId=${ghlInvoiceId}&businessId=${businessId}`);
+            const d = await r.json();
+            if (d.success && d.email) resolvedEmail = d.email;
+          } catch {}
+        }
+        if (resolvedEmail) document.getElementById('mpesa-email').value = resolvedEmail;
+
+        if (cfgData.acceptsPesapal) {
+          document.getElementById('method-tabs').classList.remove('hidden');
+          if (methodParam === 'card') switchTab('card');
+        }
+
+        document.getElementById('loading').classList.add('hidden');
+        document.getElementById('payment-card').classList.remove('hidden');
+
+      } catch (e) {
+        document.getElementById('loading').classList.add('hidden');
+        if (e.message === 'business_not_found')
+          document.getElementById('error-msg').textContent = 'Business not found. Check the payment link.';
+        document.getElementById('error-card').classList.remove('hidden');
+      }
+    }
+
+    // ── Invoice render ───────────────────────────────────────────────────────
+
+    function renderInvoice(inv) {
+      document.getElementById('invoice-summary').classList.remove('hidden');
+      document.getElementById('summary-generic').classList.add('hidden');
+      document.querySelector('.summary').classList.add('has-invoice');
+      document.getElementById('biz-tagline').textContent = 'Invoice ' + (inv.invoiceNumber || '');
+      document.getElementById('inv-parent-name').textContent = inv.parentName || '';
+
+      const students = (inv.students||[]).map(s=>s.studentName).filter(Boolean);
+      const stuEl = document.getElementById('inv-students');
+      if (students.length) stuEl.textContent = 'For: ' + students.join(', ');
+      else stuEl.classList.add('hidden');
+
+      document.getElementById('inv-number').textContent = inv.invoiceNumber || '';
+
+      if (inv.dueDate) {
+        const due = new Date(inv.dueDate);
+        const overdue = due < new Date();
+        const el = document.getElementById('inv-due-date');
+        const dateText = due.toLocaleDateString('en-KE',{day:'numeric',month:'short',year:'numeric'});
+        if (overdue) {
+          el.className = 'pill pill-failed';
+          el.innerHTML = ICON.clock + '<span>Overdue · ' + escHtml(dateText) + '</span>';
+        } else {
+          el.className = 'due-note';
+          el.textContent = 'Due ' + dateText;
+        }
+      }
+
+      const tbody = document.querySelector('#inv-line-items tbody');
+      (inv.lineItems||[]).forEach((item)=>{
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${escHtml(item.description)}</td><td>${fmtKES(item.amount)}</td>`;
+        tbody.appendChild(tr);
+      });
+
+      if (inv.discountApplied > 0) {
+        const tr = document.createElement('tr');
+        tr.className = 'credit';
+        tr.innerHTML = `<td>Discount</td><td>−${fmtKES(inv.discountApplied)}</td>`;
+        tbody.appendChild(tr);
+      }
+
+      [['Credit applied', inv.creditApplied], ['Credit notes', inv.creditedAmount]].forEach(([label, amt]) => {
+        if (!(amt > 0)) return;
+        const tr = document.createElement('tr');
+        tr.className = 'credit';
+        tr.innerHTML = `<td>${label}</td><td>−${fmtKES(amt)}</td>`;
+        tbody.appendChild(tr);
+      });
+
+      const amtPaid = inv.amountPaid || 0;
+      const balance = inv.balance ?? Math.max(0, inv.amountDue - amtPaid);
+
+      if (amtPaid > 0) {
+        document.getElementById('inv-paid-row').classList.remove('hidden');
+        document.getElementById('inv-paid-amount').textContent = fmtKES(amtPaid);
+        document.getElementById('inv-total-label').textContent = 'Balance due';
+        setBigAmount(document.getElementById('inv-total-amount'), balance);
+      } else {
+        setBigAmount(document.getElementById('inv-total-amount'), inv.amountDue);
+      }
+
+      // Paid or cancelled → nothing to pay
+      if (inv.payable === false) {
+        document.getElementById('pay-section').classList.add('hidden');
+        document.getElementById('settled-note').classList.remove('hidden');
+        document.getElementById('settled-title').textContent = inv.status === 'cancelled' ? 'This invoice has been cancelled' : 'This invoice is fully paid';
+        document.getElementById('settled-sub').textContent = inv.status === 'cancelled' ? 'There is nothing to pay.' : 'Thank you, there is no balance left.';
+        return;
+      }
+
+      const amtInput = document.getElementById('amount');
+      const pspIn    = document.getElementById('psp-amount-input');
+
+      if (inv.partialPaymentAllowed) {
+        // Pay any amount up to the balance (never more than what's owed)
+        const min  = Math.min(inv.minimumPayment || 1, balance);
+        const text = min > 1
+          ? `Pay the full balance or part of it, between ${fmtKES(min)} and ${fmtKES(balance)}`
+          : `Pay the full balance or part of it, up to ${fmtKES(balance)}`;
+        const noteEl = document.getElementById('inv-partial-note');
+        noteEl.textContent = 'Partial payments accepted';
+        noteEl.classList.remove('hidden');
+
+        amtInput.value = balance; amtInput.min = min; amtInput.max = balance;
+        const hint = document.getElementById('amount-hint');
+        hint.textContent = text;
+        hint.classList.remove('hidden');
+        // Pesapal partial
+        document.getElementById('psp-amount-field').classList.remove('hidden');
+        document.getElementById('psp-amount-display').classList.add('hidden');
+        pspIn.value = balance; pspIn.min = min; pspIn.max = balance;
+        document.getElementById('psp-amount-hint').textContent = text;
+        document.getElementById('psp-amount-hint').classList.remove('hidden');
+      } else {
+        amtInput.value = balance;
+        document.getElementById('amount-field').classList.add('hidden');
+        document.getElementById('psp-amount-text').textContent = fmtKES(balance);
+      }
+
+      if (inv.parentEmail) document.getElementById('email-optional').textContent = '(for receipt)';
+    }
+
+    // ── Tab switching ────────────────────────────────────────────────────────
+
+    function switchTab(tab) {
+      activeTab = tab;
+      hideStatus();
+      const mpesaForm = document.getElementById('mpesa-form');
+      const cardForm  = document.getElementById('card-form');
+      const tabMpesa  = document.getElementById('tab-mpesa');
+      const tabCard   = document.getElementById('tab-card');
+
+      if (tab === 'mpesa') {
+        mpesaForm.classList.remove('hidden'); cardForm.classList.add('hidden');
+        tabMpesa.className = 'tab active'; tabCard.className = 'tab';
+        document.getElementById('pay-title').textContent = 'Pay with M-Pesa';
+        document.getElementById('pay-lead').textContent  = 'You will get an STK prompt on your phone. Enter your PIN to finish.';
+      } else {
+        mpesaForm.classList.add('hidden'); cardForm.classList.remove('hidden');
+        tabMpesa.className = 'tab'; tabCard.className = 'tab active';
+        document.getElementById('pay-title').textContent = 'Pay by card or bank';
+        document.getElementById('pay-lead').textContent  = 'You will finish on Pesapal’s secure checkout page.';
+      }
+      tabMpesa.setAttribute('aria-pressed', String(tab === 'mpesa'));
+      tabCard.setAttribute('aria-pressed', String(tab === 'card'));
+    }
+
+    // Mirrors the server's check: never more than the balance, at least the minimum.
+    function amountProblem(amount) {
+      if (!invoiceData) return null;
+      const bal = invoiceData.balance;
+      if (amount > bal) return 'You can pay at most the balance due: ' + fmtKES(bal);
+      if (!invoiceData.partialPaymentAllowed && amount !== bal) return 'This invoice must be paid in full: ' + fmtKES(bal);
+      const min = Math.min(invoiceData.minimumPayment || 1, bal);
+      if (amount < min) return 'Minimum payment is ' + fmtKES(min);
+      return null;
+    }
+
+    // ── M-Pesa ───────────────────────────────────────────────────────────────
+
+    // The last M-Pesa attempt that failed. "Try again" re-sends the prompt to the
+    // same number straight away, linked to it (retryOf), so the school sees one
+    // payment with several attempts rather than unrelated rows.
+    let lastFailedId = null;
+
+    function tryAgain() {
+      if (lastFailedId && document.getElementById('phone').value.trim()) return submitMpesa(lastFailedId);
+      resetForm();
+    }
+
+    function showFailureActions(canResend) {
+      document.getElementById('retry-btn').classList.remove('hidden');
+      document.getElementById('change-number-btn').classList.toggle('hidden', !canResend);
+    }
+
+    async function submitMpesa(retryOf) {
+      if (typeof retryOf !== 'string') retryOf = null;
+      lastFailedId = null;
+      const phone  = document.getElementById('phone').value.trim();
+      const email  = document.getElementById('mpesa-email').value.trim() || null;
+      const amount = parseInt(document.getElementById('amount').value, 10);
+
+      if (!phone)  { alert('Enter your M-Pesa phone number'); return; }
+      if (!amount) { alert('Enter a valid amount'); return; }
+      const problem = amountProblem(amount);
+      if (problem) { alert(problem); return; }
+
+      setMpesaBtn(true);
+      showStatus('pending', 'Check your phone', 'Enter your M-Pesa PIN when prompted');
+
+      try {
+        const res  = await fetch('/api/payment/initiate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ businessId, amount,
+            description: (invoiceData?.invoiceNumber || presetDesc).slice(0,13),
+            customerPhone: phone, customerEmail: email, invoiceId, ghlInvoiceId, ghlContactId, retryOf }),
+        });
+        const data = await res.json();
+        setMpesaBtn(false);
+
+        if (!data.success) {
+          const err = data.error || (data.errors && data.errors[0] && data.errors[0].msg) || 'Please try again.';
+          showStatus(res.status === 429 ? 'warning' : 'error', res.status === 429 ? 'Please wait a moment' : 'Could not send prompt', err);
+          if (retryOf) lastFailedId = retryOf; // keep the link for the next try
+          showFailureActions(!!retryOf);
+          return;
+        }
+        showStatus('pending', 'Check your phone', 'M-Pesa prompt sent. Enter your PIN to finish.');
+        startPolling(data.checkoutRequestId);
+      } catch {
+        setMpesaBtn(false);
+        showStatus('error','Network error','Check your connection and try again');
+        document.getElementById('retry-btn').classList.remove('hidden');
+      }
+    }
+
+    // Polls every 3 s. After ~75 s we tell the payer we're still waiting but keep
+    // checking (every 3 s for up to 5 minutes): BiloPay also checks with M-Pesa
+    // in the background, so a late result still shows up here.
+    function startPolling(id) {
+      let tries = 0;
+      pollTimer = setInterval(async () => {
+        tries += 1;
+        if (tries === 25) {
+          showStatus('warning','Still waiting for M-Pesa…','If you entered your PIN, the payment will still be recorded. We’re checking with M-Pesa.');
+        }
+        if (tries > 100) {
+          clearInterval(pollTimer);
+          showStatus('warning','No answer from M-Pesa yet','If money left your account you’ll get an M-Pesa SMS and a receipt. Otherwise, try again.');
+          lastFailedId = id;
+          showFailureActions(true);
+          return;
+        }
+        try {
+          const res  = await fetch('/api/mpesa/query', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({checkoutRequestId:id}) });
+          const data = await res.json();
+          if (data.status === 'success') {
+            clearInterval(pollTimer);
+            showStatus('success','Payment received!','Thank you', data.receiptNumber ? 'Receipt ' + data.receiptNumber : null);
+          } else if (data.status === 'failed' || data.status === 'timed_out' || data.status === 'cancelled') {
+            clearInterval(pollTimer);
+            // A plain-language reason from the server (never a raw M-Pesa code).
+            showStatus('error','Payment not completed', data.message || 'The payment wasn’t completed. Please try again.');
+            lastFailedId = data.retryable === false ? null : id;
+            showFailureActions(data.retryable !== false);
+          }
+        } catch {}
+      }, 3000);
+    }
+
+    // ── Pesapal ──────────────────────────────────────────────────────────────
+
+    async function submitPesapal() {
+      // Resolve amount
+      let amount;
+      if (invoiceData?.partialPaymentAllowed) {
+        amount = parseInt(document.getElementById('psp-amount-input').value, 10);
+        const problem = !amount ? 'Enter a valid amount' : amountProblem(amount);
+        if (problem) { alert(problem); return; }
+      } else if (invoiceData) {
+        amount = invoiceData.balance;
+      } else {
+        amount = parseInt(presetAmount||'0', 10);
+        if (!amount) { alert('Invalid payment amount'); return; }
+      }
+
+      const btn = document.getElementById('psp-pay-btn');
+      btn.disabled = true;
+      btn.innerHTML = PSP_BTN_BUSY;
+
+      try {
+        const res  = await fetch('/api/pesapal/initiate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId,
+            invoiceId,
+            amount,
+            description:  invoiceData?.invoiceNumber || presetDesc || 'Payment',
+            parentName:   invoiceData?.parentName  || '',
+            parentEmail:  document.getElementById('mpesa-email').value.trim() || invoiceData?.parentEmail || presetEmail || '',
+            parentPhone:  document.getElementById('phone').value.trim() || invoiceData?.parentPhone || presetPhone || '',
+          }),
+        });
+        const data = await res.json();
+
+        if (!data.success || !data.redirectUrl) {
+          btn.disabled = false;
+          btn.innerHTML = PSP_BTN_HTML;
+          showStatus('error', 'Could not start payment', data.error || 'Please try M-Pesa instead.');
+          document.getElementById('retry-btn').classList.remove('hidden');
+          return;
+        }
+
+        // Redirect to Pesapal hosted checkout page
+        window.location.href = data.redirectUrl;
+
+      } catch {
+        btn.disabled = false;
+        btn.innerHTML = PSP_BTN_HTML;
+        showStatus('error','Network error','Check your connection and try again.');
+        document.getElementById('retry-btn').classList.remove('hidden');
+      }
+    }
+
+    // ── Status helpers ───────────────────────────────────────────────────────
+
+    const STATUS = {
+      success: { cls: 'status-success', icon: ICON.check },
+      error:   { cls: 'status-error',   icon: ICON.x },
+      pending: { cls: 'status-pending', icon: '<span class="spinner spinner-pending" aria-hidden="true"></span>' },
+      warning: { cls: 'status-warning', icon: ICON.alert },
+    };
+
+    // `code` (optional) is shown in mono after the sub text, e.g. a receipt number.
+    function showStatus(type, msg, sub, code) {
+      const cfg = STATUS[type] || STATUS.pending;
+      const box = document.getElementById('status-box');
+      box.className = 'status ' + cfg.cls;
+      document.getElementById('status-icon').innerHTML = cfg.icon;
+      document.getElementById('status-msg').textContent = msg;
+      const subEl = document.getElementById('status-sub');
+      subEl.textContent = sub || '';
+      if (code) {
+        const m = document.createElement('span');
+        m.className = 'mono';
+        m.textContent = code;
+        subEl.append(' · ', m);
+      }
+      document.getElementById('retry-btn').classList.add('hidden');
+      document.getElementById('change-number-btn').classList.add('hidden');
+    }
+
+    function hideStatus() {
+      document.getElementById('status-box').classList.add('hidden');
+      document.getElementById('retry-btn').classList.add('hidden');
+      document.getElementById('change-number-btn').classList.add('hidden');
+    }
+
+    function resetForm() {
+      if (pollTimer) clearInterval(pollTimer);
+      lastFailedId = null;
+      hideStatus();
+      document.getElementById('phone').value = '';
+      const btn = document.getElementById('psp-pay-btn');
+      btn.disabled = false;
+      btn.innerHTML = PSP_BTN_HTML;
+      if (!invoiceData) {
+        document.getElementById('mpesa-email').value = presetEmail || '';
+        if (!presetAmount) document.getElementById('amount').value = '';
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

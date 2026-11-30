@@ -1,0 +1,186 @@
+{
+  "info": {
+    "name": "BiloPay × Acuemevo — Invoice Integration",
+    "description": "Wire a button that creates a BiloPay invoice. On create, BiloPay generates the invoice, emails the parent a 'Pay with M-Pesa' link, and records the M-Pesa receipt on payment.\n\n## Setup (do this first)\n1. Open the collection's **Variables** tab.\n2. Set `webhookSecret` to the shared secret (delivered to you privately — NOT in this file).\n3. `baseUrl` and `businessId` are pre-filled for the demo (sandbox) environment.\n\n## Demo environment\n- Hosted on Railway, always-on. Safaricom **sandbox** — no real money moves.\n- Base URL: https://bilopay-dev.up.railway.app\n\nStart with **Health Check**, then **Create Invoice**.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://bilopay-dev.up.railway.app",
+      "type": "string"
+    },
+    {
+      "key": "webhookSecret",
+      "value": "",
+      "type": "string",
+      "description": "Shared bearer secret — set this to the value delivered privately."
+    },
+    {
+      "key": "businessId",
+      "value": "ZH2P1MqH2DMeDuUFztgFU2exwSu2",
+      "type": "string",
+      "description": "Demo BiloPay business ('Tj's business') — active, M-Pesa sandbox enabled."
+    },
+    {
+      "key": "invoiceId",
+      "value": "",
+      "type": "string",
+      "description": "Auto-filled by 'Create Invoice' so 'Get Invoice' can reuse it."
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/mpesa/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "mpesa", "health"]
+        },
+        "description": "Confirms the demo environment is up. Expect: {\"status\":\"ok\",\"env\":\"sandbox\"}."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('environment is up', () => pm.response.to.have.status(200));",
+              "pm.test('sandbox mode', () => pm.expect(pm.response.json().env).to.eql('sandbox'));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "Create Invoice (full)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{webhookSecret}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"businessId\": \"{{businessId}}\",\n  \"acuemevoRef\": \"ACU-2026-00042\",\n  \"parentName\": \"Jane Mwangi\",\n  \"parentEmail\": \"parent@example.com\",\n  \"parentPhone\": \"254712345678\",\n  \"students\": [{ \"studentName\": \"Brian Mwangi\" }],\n  \"lineItems\": [\n    { \"description\": \"Term 2 Tuition\", \"amount\": 15000 },\n    { \"description\": \"Transport\", \"amount\": 3000 }\n  ],\n  \"totalAmount\": 18000,\n  \"dueDate\": \"2026-06-30\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/invoices/create",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "invoices", "create"]
+        },
+        "description": "Creates an invoice with all supported fields.\n\n### Body fields\n| Field | Type | Required | Notes |\n|---|---|---|---|\n| businessId | string | yes | BiloPay business id (pre-filled for demo). |\n| parentName | string | yes | Payer's name. |\n| parentEmail | string | yes | Where the invoice + payment link is emailed. |\n| totalAmount | number | yes | Invoice total (KES). |\n| lineItems | array | yes (>=1) | [{ description, amount }] |\n| parentPhone | string | no | M-Pesa number, pre-fills the STK push. |\n| acuemevoRef | string | no | YOUR reference id — stored on the invoice and round-tripped. |\n| students | array | no | [{ studentName }] |\n| dueDate | string | no | ISO date, e.g. 2026-06-30. |\n| currency | string | no | Defaults to KES. |\n| discountApplied | number | no | Subtracted from total. |\n| partialPaymentAllowed | boolean | no | Defaults false. |\n| minimumPayment | number | no | Min accepted when partials are on. |\n| invoiceType | string | no | Defaults term_fee. |\n\nResponse returns immediately; email + PDF are generated in the background."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('created (200)', () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test('success', () => pm.expect(b.success).to.be.true);",
+              "if (b.invoiceId) { pm.collectionVariables.set('invoiceId', b.invoiceId); }",
+              "pm.test('returns invoiceNumber', () => pm.expect(b.invoiceNumber).to.be.a('string'));"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "200 OK",
+          "originalRequest": {},
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\n  \"success\": true,\n  \"invoiceId\": \"8fK2c...\",\n  \"invoiceNumber\": \"BH-2026-0007\",\n  \"message\": \"Invoice sent to parent@example.com\"\n}"
+        }
+      ]
+    },
+    {
+      "name": "Create Invoice (minimal)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{webhookSecret}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"businessId\": \"{{businessId}}\",\n  \"parentName\": \"Jane Mwangi\",\n  \"parentEmail\": \"parent@example.com\",\n  \"lineItems\": [{ \"description\": \"Term 2 Tuition\", \"amount\": 15000 }],\n  \"totalAmount\": 15000\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/invoices/create",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "invoices", "create"]
+        },
+        "description": "The smallest valid request — only the 5 required fields."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('created (200)', () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "if (b.invoiceId) { pm.collectionVariables.set('invoiceId', b.invoiceId); }"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "Create Invoice — no secret (expect 401)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"businessId\": \"{{businessId}}\",\n  \"parentName\": \"No Auth\",\n  \"parentEmail\": \"parent@example.com\",\n  \"lineItems\": [{ \"description\": \"x\", \"amount\": 1 }],\n  \"totalAmount\": 1\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/invoices/create",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "invoices", "create"]
+        },
+        "description": "Demonstrates auth enforcement — without the bearer secret this returns 401."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('rejected without secret (401)', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "Get Invoice (public)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/invoices/{{invoiceId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "invoices", "{{invoiceId}}"]
+        },
+        "description": "Fetches an invoice's public details (status, amounts, line items). `invoiceId` is auto-filled after a Create Invoice call. No auth required."
+      },
+      "response": []
+    }
+  ]
+}
