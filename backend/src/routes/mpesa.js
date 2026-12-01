@@ -1,14 +1,12 @@
 const express = require('express');
 const { stkQueryShortcode } = require('../lib/mpesaParties');
 const { body, param, validationResult } = require('express-validator');
-const { FieldValue } = require('firebase-admin/firestore');
 
 const {
   initiateSTKPush,
   querySTKStatus,
   registerC2BUrl,
   getBusinessCredentials,
-  txRef,
 } = require('../services/daraja');
 const {
   findOrCreateContact,
@@ -18,14 +16,14 @@ const {
 } = require('../services/ghl');
 const { recordStkSuccess, recordStkFailure, claimOnce, claimC2BReceipt } = require('../services/mpesaPayments');
 const { getFailureReason, reasonForKey, interpretQuery } = require('../lib/mpesaResultCodes');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { config } = require('../config/daraja');
 const { verifySafaricomCallback, getClientIP } = require('../middleware/mpesaSecurity');
 const { checkStkLimit } = require('../services/stkRateLimit');
 const { verifyFirebaseToken } = require('../middleware/auth');
 const { initiateRateLimit, queryRateLimit } = require('../middleware/rateLimiter');
 const { saveMpesaCredentials, CredentialsError } = require('../services/businessCredentials');
-const { actorFrom } = require('../services/audit');
+const { actorFrom, auditEvent } = require('../services/audit');
 
 const router = express.Router();
 
@@ -53,13 +51,10 @@ function publicStatus(tx) {
   };
 }
 
-// Looks up which business a checkout belongs to via the index
+// The STK attempt for a CheckoutRequestID (its primary key), or null.
 async function resolveTransaction(checkoutRequestId) {
-  const indexSnap = await db.collection('checkout_index').doc(checkoutRequestId).get();
-  if (!indexSnap.exists) return null;
-  const { businessId } = indexSnap.data();
-  const snap = await txRef(businessId, checkoutRequestId).get();
-  return snap.exists ? { snap, ref: snap.ref, businessId } : null;
+  const tx = await db.one('select * from transactions where id = $1', [String(checkoutRequestId)]);
+  return tx ? { tx, businessId: tx.businessId } : null;
 }
 
 // POST /api/mpesa/initiate
@@ -132,8 +127,7 @@ router.post('/callback', verifySafaricomCallback, (req, res) => {
         return;
       }
 
-      const { snap: txSnap, ref, businessId } = resolved;
-      const txData = txSnap.data();
+      const { tx: txData, businessId } = resolved;
 
       if (ResultCode === 0) {
         const items = callback.CallbackMetadata?.Item || [];
@@ -149,20 +143,20 @@ router.post('/callback', verifySafaricomCallback, (req, res) => {
         }
 
         await recordStkSuccess({
-          ref, businessId, txData: { ...txData, checkoutRequestId: CheckoutRequestID },
+          businessId, txData: { ...txData, checkoutRequestId: CheckoutRequestID },
           receiptNumber, amount, merchantRequestId: MerchantRequestID, source: 'callback',
         });
 
         // GHL contact sync needs the payer's phone, which only the callback has —
         // so it runs here (once) even if the status poll recorded the payment first.
-        if (txData.ghlLocationId && await claimOnce(ref, 'ghlContactSyncedAt')) {
+        if (txData.ghlLocationId && await claimOnce(CheckoutRequestID, 'ghlContactSyncedAt')) {
           const contactId = await findOrCreateContact({
             phone: String(rawPhone),
             locationId: txData.ghlLocationId,
           });
 
           if (contactId) {
-            await ref.update({ ghlContactId: contactId });
+            await db.update('transactions', { id: CheckoutRequestID }, { ghlContactId: contactId }, { returning: null });
 
             await updateContactPayment({
               contactId,
@@ -185,7 +179,7 @@ router.post('/callback', verifySafaricomCallback, (req, res) => {
           }
         }
       } else {
-        await recordStkFailure({ ref, businessId, resultCode: Number(ResultCode), resultDesc: ResultDesc, source: 'callback' });
+        await recordStkFailure({ txId: CheckoutRequestID, businessId, resultCode: Number(ResultCode), resultDesc: ResultDesc, source: 'callback' });
       }
     } catch (e) {
       console.error(`[Callback] Async processing error: ${e.message}`);
@@ -209,10 +203,9 @@ router.post(
       let bizCredentials = {};
 
       if (resolved) {
-        const { snap: txSnap, ref, businessId } = resolved;
-        const tx = txSnap.data();
+        const { tx, businessId } = resolved;
 
-        // Already resolved — return from Firestore without hitting Safaricom
+        // Already resolved — answer from the database without hitting Safaricom
         if (tx.status !== 'pending') {
           return res.json({ success: true, ...publicStatus(tx) });
         }
@@ -229,14 +222,14 @@ router.post(
           // on the attempt, so the callback can fill it in later without
           // double-counting.
           await recordStkSuccess({
-            ref, businessId, txData: { ...tx, checkoutRequestId },
+            businessId, txData: { ...tx, checkoutRequestId },
             receiptNumber: null, amount: tx.amount, source: 'query',
           });
           return res.json({ success: true, status: 'success', receiptNumber: null, message: 'Payment confirmed' });
         }
 
         if (q.outcome === 'failed') {
-          await recordStkFailure({ ref, businessId, resultCode: q.resultCode, resultDesc: q.resultDesc, source: 'query' });
+          await recordStkFailure({ txId: checkoutRequestId, businessId, resultCode: q.resultCode, resultDesc: q.resultDesc, source: 'query' });
           return res.json({ success: true, ...publicStatus({ status: 'failed', resultCode: q.resultCode, resultDesc: q.resultDesc }) });
         }
 
@@ -248,7 +241,7 @@ router.post(
     } catch (e) {
       // Safaricom's STK status query is unreliable (always 404.001.01 on sandbox, and
       // can fail transiently in production). It is NOT the source of truth — the STK
-      // callback is, and it updates the transaction in Firestore. So a failed query
+      // callback is, and it updates the transaction in the database. So a failed query
       // just means "not resolved yet": report pending and let the page keep polling
       // until the callback flips the transaction to success/failed.
       console.error(`[Route /query] Status query unavailable, deferring to callback: ${e.message}`);
@@ -274,13 +267,14 @@ router.get(
         return res.status(404).json({ success: false, error: 'Transaction not found' });
       }
 
-      const { snap: txSnap, businessId } = resolved;
+      const { tx, businessId } = resolved;
       const userBusinessId = req.user.uid;
       if (businessId !== userBusinessId) {
         return res.status(403).json({ success: false, error: 'Forbidden' });
       }
 
-      return res.json({ success: true, transaction: txSnap.data() });
+      const { phoneEnc, ...transaction } = tx; // never send the encrypted number out
+      return res.json({ success: true, transaction: { ...transaction, checkoutRequestId: tx.id } });
     } catch (e) {
       console.error(`[Route /transaction] Error: ${e.message}`);
       return res.status(500).json({ success: false, error: 'Failed to fetch transaction' });
@@ -318,16 +312,12 @@ router.post(
     const { businessId, shortcode, passkey, accountType, accountNumber, ghlLocationId } = req.body;
 
     try {
-      const userRef = db.collection('users').doc(businessId);
-      const existing = await userRef.get();
-      // Like the Firestore rules: a business can activate itself once (first
-      // setup), but never re-activate after BiloPay has suspended it.
-      await userRef.set({
-        businessId,
-        ghlLocationId: ghlLocationId || null,
-        ...(existing.exists && 'isActive' in existing.data() ? {} : { isActive: true }),
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
+      // A business can activate itself once (first setup), but never
+      // re-activate after BiloPay has suspended it (is_active stays as is).
+      const updated = await db.one(
+        `update businesses set ghl_location_id = $2, is_active = coalesce(is_active, true)
+         where id = $1 returning id`, [businessId, ghlLocationId || null]);
+      if (!updated) return res.status(404).json({ success: false, error: 'Business not found' });
       await saveMpesaCredentials(businessId, { shortcode, passkey, accountType, accountNumber },
         { actor: actorFrom(req), req });
 
@@ -400,15 +390,8 @@ router.post('/c2b-confirmation', verifySafaricomCallback, (req, res) => {
       const maskedPhone = String(MSISDN).slice(-4).padStart(12, '*');
       console.log(`[C2B Confirmation] TransID=${TransID} ShortCode=${BusinessShortCode} Amount=${TransAmount} Phone=${maskedPhone}`);
 
-      const bizQuery = await db
-        .collection('users')
-        .where('shortcode', '==', String(BusinessShortCode))
-        .limit(1)
-        .get();
-
-      const bizDoc = bizQuery.empty ? null : bizQuery.docs[0];
-      const bizData = bizDoc ? bizDoc.data() : null;
-      const businessId = bizDoc ? bizDoc.id : null;
+      const bizData = await db.one('select id, ghl_location_id from businesses where shortcode = $1 limit 1', [String(BusinessShortCode)]);
+      const businessId = bizData?.id || null;
 
       if (!businessId) {
         console.warn(`[C2B Confirmation] No registered business for shortcode ${BusinessShortCode}`);
@@ -417,46 +400,51 @@ router.post('/c2b-confirmation', verifySafaricomCallback, (req, res) => {
 
       // One M-Pesa receipt counts once: if the STK flow already recorded this
       // payment, the C2B notice is a duplicate and must not add to totals.
-      const c2bRef = db.collection('users').doc(businessId).collection('transactions').doc(TransID);
-      if (!(await claimC2BReceipt({ businessId, transId: TransID, path: c2bRef.path }))) {
-        console.log(`[C2B Confirmation] ${TransID} already recorded by the STK flow; ignoring the C2B notice`);
+      // Row + receipt claim commit together, or not at all.
+      const recorded = await db.tx(async (c) => {
+        const row = await c.insert('transactions', {
+          id: TransID,
+          businessId,
+          amount: Number(TransAmount),
+          receiptNumber: TransID,
+          phone: maskedPhone,
+          accountRef: BillRefNumber || null,
+          ghlLocationId: bizData?.ghlLocationId || null,
+          status: 'success',
+          source: 'c2b',
+          completedAt: db.NOW,
+          providerData: {
+            transactionType: TransactionType,
+            transactionTime: TransTime,
+            shortCode: String(BusinessShortCode),
+            billRefNumber: BillRefNumber || null,
+            invoiceNumber: InvoiceNumber || null,
+            orgAccountBalance: OrgAccountBalance || null,
+            thirdPartyTransID: ThirdPartyTransID || null,
+            firstName: FirstName || null,
+            middleName: MiddleName || null,
+            lastName: LastName || null,
+          },
+        }, { onConflict: 'do nothing', returning: 'id' });
+        if (!row) return false;                       // repeated C2B notice
+        if (!(await claimC2BReceipt(c, { businessId, transId: TransID }))) {
+          await c.remove('transactions', { id: TransID });
+          return false;
+        }
+        return true;
+      });
+      if (!recorded) {
+        console.log(`[C2B Confirmation] ${TransID} already recorded; ignoring this notice`);
         return;
       }
 
-      await c2bRef.set({
-        transactionId: TransID,
-        transactionType: TransactionType,
-        transactionTime: TransTime,
-        amount: Number(TransAmount),
-        shortCode: String(BusinessShortCode),
-        billRefNumber: BillRefNumber || null,
-        invoiceNumber: InvoiceNumber || null,
-        orgAccountBalance: OrgAccountBalance || null,
-        thirdPartyTransID: ThirdPartyTransID || null,
-        phone: maskedPhone,
-        firstName: FirstName || null,
-        middleName: MiddleName || null,
-        lastName: LastName || null,
-        businessId,
-        ghlLocationId: bizData?.ghlLocationId || null,
-        ghlContactId: null,
-        status: 'success',
-        source: 'c2b',
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      await db.collection('users').doc(businessId).collection('audit').add({
-        event: 'c2b_payment_confirmed',
+      await auditEvent(businessId, 'c2b_payment_confirmed', {
         transactionId: TransID,
         shortCode: String(BusinessShortCode),
-        businessId,
         method: 'c2b',
         amount: Number(TransAmount),
         phone: maskedPhone,
-        timestamp: FieldValue.serverTimestamp(),
-        success: true,
-      });
+      }, { success: true });
 
       if (bizData?.ghlLocationId) {
         const contactId = await findOrCreateContact({
@@ -465,8 +453,7 @@ router.post('/c2b-confirmation', verifySafaricomCallback, (req, res) => {
         });
 
         if (contactId) {
-          await db.collection('users').doc(businessId).collection('transactions').doc(TransID)
-            .update({ ghlContactId: contactId });
+          await db.update('transactions', { id: TransID }, { ghlContactId: contactId }, { returning: null });
 
           await updateContactPayment({
             contactId,

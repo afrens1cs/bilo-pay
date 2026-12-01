@@ -3,7 +3,7 @@ require('dotenv').config();
 // Sentry must load before express so it can instrument it
 const { Sentry, enabled: sentryEnabled, reportError } = require('./instrument');
 
-// Initialize Firebase before anything else
+// Firebase Admin (sign-in token checks only; data is in Postgres, config/db.js)
 require('./config/firebase');
 
 const { validate } = require('./config/daraja');
@@ -186,7 +186,7 @@ cronJob('stk-reconciler', '* * * * *', 'UTC', async () => {
 }, false);
 
 // Daily payment reconciliation — 06:30 Nairobi time, before the school day.
-// Read-only; reports to logs ([RECONCILE]), Firestore, RECONCILE_ALERT_EMAIL
+// Read-only; reports to logs ([RECONCILE]), reconciliation_reports, RECONCILE_ALERT_EMAIL
 // and, for critical findings, Sentry.
 cronJob('daily-reconciliation', '30 6 * * *', 'Africa/Nairobi', async () => {
   const report = await runReconciliation();

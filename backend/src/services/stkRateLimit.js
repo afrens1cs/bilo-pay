@@ -1,15 +1,14 @@
 // Abuse protection for STK pushes: at most 3 prompts per phone number and 10
 // per IP address in any 10 minutes. (The IP limit is higher because many
 // Kenyan phones on mobile data share one public IP.) Counters live in
-// Firestore (rate_limits/{scope}_{hash}) so they survive restarts and work
+// Postgres (rate_limits, id <scope>_<hash>) so they survive restarts and work
 // across instances; phone numbers and IPs are stored only as keyed hashes.
 // Every block is logged (console + security_events) with a masked phone.
 //
-// Fails open: if Firestore is unreachable we let the payment through rather
+// Fails open: if the database is unreachable we let the payment through rather
 // than stop parents paying, and log it.
 
-const { FieldValue, Timestamp } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { hashId } = require('../lib/secretBox');
 const { sanitizePhone, getClientIP } = require('../middleware/mpesaSecurity');
 
@@ -31,17 +30,17 @@ function slide(hits, nowMs, { max, windowMs }) {
 
 async function hit(scope, value, nowMs = Date.now()) {
   const limit = LIMITS[scope];
-  const ref = db.collection('rate_limits').doc(`${scope}_${hashId(value, `rl-${scope}`)}`);
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const r = slide(snap.exists ? snap.data().hits : [], nowMs, limit);
+  const id = `${scope}_${hashId(value, `rl-${scope}`)}`;
+  return db.tx(async (c) => {
+    // Make sure the row exists so FOR UPDATE serialises concurrent pushes.
+    await c.query(`insert into rate_limits (id, scope, expire_at) values ($1, $2, now())
+                   on conflict (id) do nothing`, [id, scope]);
+    const row = await c.one('select hits from rate_limits where id = $1 for update', [id]);
+    const r = slide(row.hits, nowMs, limit);
     if (r.allowed) {
-      tx.set(ref, {
-        scope, hits: r.hits,
-        // Lets a Firestore TTL policy on `expireAt` clean up old counters.
-        expireAt: Timestamp.fromMillis(nowMs + limit.windowMs),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+      await c.update('rate_limits', { id }, {
+        hits: r.hits, expireAt: new Date(nowMs + limit.windowMs), updatedAt: db.NOW,
+      }, { returning: null });
     }
     return r;
   });
@@ -50,14 +49,13 @@ async function hit(scope, value, nowMs = Date.now()) {
 async function logBlock({ scope, phone, ip, businessId, route, retryAfterMs }) {
   console.warn(`[RateLimit] Blocked STK push (${scope}) phone=${maskPhone(phone) || '-'} business=${businessId || '-'} route=${route}`);
   try {
-    await db.collection('security_events').add({
+    await db.insert('security_events', {
       type: 'stk_rate_limited', scope, route,
       businessId: businessId || null,
       phoneMasked: maskPhone(phone),
       ipHash: ip ? hashId(ip, 'ip') : null,
       retryAfterSec: Math.ceil(retryAfterMs / 1000),
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    }, { returning: null });
   } catch (e) {
     console.error(`[RateLimit] Could not log block: ${e.message}`);
   }

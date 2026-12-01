@@ -25,7 +25,7 @@
     "pretest": "npm run build:emails --silent",
     "pretest:integration": "npm run build:emails --silent",
     "email:test": "npm run build:emails --silent && node scripts/send-test-emails.js",
-    "migrate": "node scripts/migrate.js",
+    "rotate-keys": "node scripts/rotate-keys.js",
     "reconcile:stk": "node src/scripts/reconcileStk.js",
     "import:firestore": "node scripts/firestore-to-supabase.js"
   },

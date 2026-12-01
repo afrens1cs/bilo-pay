@@ -16,7 +16,7 @@ const router = express.Router();
 router.use(verifyFirebaseToken);
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-const toIso = (ts) => (ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : null);
+const toIso = (ts) => { const d = ts ? new Date(ts) : null; return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; };
 
 // Payment notification that hasn't reached Acuemevo yet, as the dashboard shows it.
 // Only fields the school already sees on its own invoices.

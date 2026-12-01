@@ -1,13 +1,12 @@
-// Audit log: who did what, per business, in users/{uid}/audit (backend-only
-// writes; the school can read its own log). Payment events written elsewhere
+// Audit log: who did what, per business, in the audit_log table (backend-only
+// writes; the school can read its own rows). Payment events written elsewhere
 // use the same collection and the same `event` field.
 //
 //   await audit(businessId, 'invoice.created', { actor: actorFrom(req), target: { invoiceId } });
 //
 // Never put full phone numbers, credentials or tokens in `meta`.
 
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { hashId } = require('../lib/secretBox');
 const { getClientIP } = require('../middleware/mpesaSecurity');
 
@@ -34,19 +33,27 @@ function actorFrom(req) {
 async function audit(businessId, action, { actor = { type: 'system' }, target = null, meta = null, req = null } = {}) {
   if (!businessId) return;
   try {
-    await db.collection('users').doc(businessId).collection('audit').add({
-      event: action,
-      action,
+    await db.insert('audit_log', {
       businessId,
-      actor: scrub(actor),
-      target: scrub(target),
-      meta: scrub(meta),
+      event: action,
+      actor: db.json(scrub(actor)),
+      target: db.json(scrub(target)),
+      meta: db.json(scrub(meta)),
       ipHash: req ? hashId(getClientIP(req), 'ip') : null,
-      timestamp: FieldValue.serverTimestamp(),
-    });
+    }, { returning: null });
   } catch (e) {
     console.error(`[Audit] Failed to record ${action} for ${businessId}: ${e.message}`);
   }
 }
 
-module.exports = { audit, actorFrom, scrub };
+// Payment events (STK, C2B, card): the event-specific fields go in `details`.
+// `details.phone` must already be masked. Best-effort like audit().
+async function auditEvent(businessId, event, details = {}, { success = null } = {}) {
+  try {
+    await db.insert('audit_log', { businessId: businessId || null, event, success, details: db.json(details) }, { returning: null });
+  } catch (e) {
+    console.error(`[Audit] Failed to record ${event} for ${businessId}: ${e.message}`);
+  }
+}
+
+module.exports = { audit, auditEvent, actorFrom, scrub };

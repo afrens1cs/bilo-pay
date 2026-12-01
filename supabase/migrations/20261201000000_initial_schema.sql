@@ -614,6 +614,7 @@ create table public.sms_usage (
 create table public.sms_optouts (
   phone_hash  text primary key,
   source      text,
+  sender_id   text,
   created_at  timestamptz not null default now()
 );
 

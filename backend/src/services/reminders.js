@@ -1,19 +1,18 @@
 // Payment reminders by email and SMS.
 //
-// Rules live on the business (users/{uid}.reminders):
+// Rules live on the business (businesses.reminders):
 //   { id, name, enabled, when: 'before' | 'on' | 'after', days, channels: { email, sms } }
 // Rules saved before SMS existed have no `channels` and mean email only.
 //
-// Each send is recorded at invoices/{id}/reminders/{ruleId}_{channel} and that
+// Each send is recorded in invoice_reminders (invoice id + {ruleId}_{channel}) and that
 // record is claimed in a transaction BEFORE sending, so the job can run twice
 // (or on two servers) and still never sends the same reminder twice. A failed
 // send is retried on later runs, at most MAX_ATTEMPTS times.
 
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { sendReminderEmail } = require('./email');
 const { sendSms, SmsError } = require('./sms');
-const { customerRef } = require('./customers');
+const { getCustomer } = require('./customers');
 const { makeToken, isOptedOut } = require('./optOut');
 const { audit } = require('./audit');
 const { nairobiYmd, toYmd, diffDays } = require('../lib/dates');
@@ -92,22 +91,19 @@ function reminderSmsText({ bizName, invoice, daysPastDue }) {
   return `${String(bizName || 'Your school').slice(0, 30)}: invoice ${invoice.invoiceNumber} for ${fmtKes(balance)} ${when}. Pay by M-Pesa: ${shortLink(invoice.id)}`;
 }
 
-const reminderRef = (invoiceId, key) => db.collection('invoices').doc(invoiceId).collection('reminders').doc(key);
-
 // Claims a send slot. Returns true if this caller should send now.
-async function claim(ref, base) {
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const now = Date.now();
-    if (snap.exists) {
-      const r = snap.data();
-      if (r.status === 'sent' || r.status === 'skipped') return false;
-      if (r.status === 'sending' && (r.leaseUntil?.toMillis?.() || 0) > now) return false;
-      if ((r.attempts || 0) >= MAX_ATTEMPTS) return false;
-      tx.update(ref, { status: 'sending', attempts: FieldValue.increment(1), leaseUntil: new Date(now + LEASE_MS), updatedAt: FieldValue.serverTimestamp() });
-      return true;
-    }
-    tx.create(ref, { ...base, status: 'sending', attempts: 1, leaseUntil: new Date(now + LEASE_MS), createdAt: FieldValue.serverTimestamp() });
+async function claim(invoiceId, key, base) {
+  return db.tx(async (c) => {
+    const leaseUntil = new Date(Date.now() + LEASE_MS);
+    const created = await c.insert('invoice_reminders', {
+      invoiceId, id: key, ...base, status: 'sending', attempts: 1, leaseUntil,
+    }, { onConflict: 'do nothing', returning: 'id' });
+    if (created) return true;
+    const r = await c.one('select * from invoice_reminders where invoice_id = $1 and id = $2 for update', [invoiceId, key]);
+    if (r.status === 'sent' || r.status === 'skipped') return false;
+    if (r.status === 'sending' && r.leaseUntil && r.leaseUntil.getTime() > Date.now()) return false;
+    if ((r.attempts || 0) >= MAX_ATTEMPTS) return false;
+    await c.update('invoice_reminders', { invoiceId, id: key }, { status: 'sending', attempts: r.attempts + 1, leaseUntil }, { returning: null });
     return true;
   });
 }
@@ -115,11 +111,14 @@ async function claim(ref, base) {
 // Sends one reminder on one channel, recording the outcome. Never throws.
 // Returns 'sent' | 'skipped' | 'failed' | 'duplicate'.
 async function deliver({ biz, invoice, channel, key, ruleId, ruleName, trigger, today, customer }) {
-  const ref = reminderRef(invoice.id, key);
   const base = { channel, ruleId, ruleName: ruleName || null, trigger, day: today, businessId: biz.id };
-  if (!(await claim(ref, base))) return 'duplicate';
+  if (!(await claim(invoice.id, key, base))) return 'duplicate';
 
-  const finish = (status, extra = {}) => ref.update({ status, ...extra, leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
+  // reason/error have columns; anything else (to, provider ids, sentAt) goes in details.
+  const finish = (status, { reason = null, error = null, ...details } = {}) => db.update('invoice_reminders',
+    { invoiceId: invoice.id, id: key },
+    { status, reason, error, details: Object.keys(details).length ? details : null, leaseUntil: null },
+    { returning: null });
 
   if (isOptedOut(customer, channel)) {
     await finish('skipped', { reason: 'opted_out' });
@@ -137,13 +136,13 @@ async function deliver({ biz, invoice, channel, key, ruleId, ruleName, trigger, 
         diffDays: -daysPastDue, unsubscribeUrl,
       });
       if (r?.skipped) throw new Error('Email sending isn’t configured');
-      await finish('sent', { sentAt: FieldValue.serverTimestamp(), to: invoice.parentEmail });
+      await finish('sent', { sentAt: new Date().toISOString(), to: invoice.parentEmail });
     } else {
       const r = await sendSms({
         businessId: biz.id, to: invoice.parentPhone, kind: 'reminder',
         message: reminderSmsText({ bizName: biz.name, invoice, daysPastDue }),
       });
-      await finish('sent', { sentAt: FieldValue.serverTimestamp(), to: maskPhone(invoice.parentPhone), provider: r.provider, providerId: r.providerId || null });
+      await finish('sent', { sentAt: new Date().toISOString(), to: maskPhone(invoice.parentPhone), provider: r.provider, providerId: r.providerId || null });
     }
     return 'sent';
   } catch (e) {
@@ -158,40 +157,34 @@ async function deliver({ biz, invoice, channel, key, ruleId, ruleName, trigger, 
 
 async function loadCustomer(businessId, invoice) {
   if (!invoice.customerId) return null;
-  const snap = await customerRef(businessId, invoice.customerId).get().catch(() => null);
-  return snap?.exists ? snap.data() : null;
+  return getCustomer(businessId, invoice.customerId).catch(() => null);
 }
 
 // Scheduled job. Safe to run any number of times a day.
 async function runDailyReminders({ now = new Date() } = {}) {
   const today = nairobiYmd(now);
   const tally = { sent: 0, skipped: 0, failed: 0, duplicate: 0 };
-  let bizSnap;
+  let businesses;
   try {
-    bizSnap = await db.collection('users').where('isActive', '==', true).get();
+    businesses = await db.query(`select * from businesses where is_active and jsonb_array_length(reminders) > 0`);
   } catch (err) {
     console.error(`[Reminders] Failed to fetch businesses: ${err.message}`);
     return tally;
   }
 
-  for (const bizDoc of bizSnap.docs) {
-    const biz = { id: bizDoc.id, ...bizDoc.data() };
+  for (const biz of businesses) {
     const rules = (biz.reminders || []).map(normalizeRule).filter(Boolean);
     if (!rules.length) continue;
 
-    let invSnap;
+    let invoices;
     try {
-      invSnap = await db.collection('invoices')
-        .where('businessId', '==', bizDoc.id)
-        .where('status', 'in', ['sent', 'partial'])
-        .get();
+      invoices = await db.query(`select * from invoices where business_id = $1 and status in ('sent', 'partial')`, [biz.id]);
     } catch (err) {
-      console.error(`[Reminders] Failed to fetch invoices for ${bizDoc.id}: ${err.message}`);
+      console.error(`[Reminders] Failed to fetch invoices for ${biz.id}: ${err.message}`);
       continue;
     }
 
-    for (const invDoc of invSnap.docs) {
-      const invoice = { id: invDoc.id, ...invDoc.data() };
+    for (const invoice of invoices) {
       const due = dueReminders(rules, invoice, today);
       if (!due.length) continue;
       const customer = await loadCustomer(biz.id, invoice);
@@ -218,17 +211,15 @@ class RemindError extends Error {
 // "Remind now" from the dashboard: once per channel per invoice per day.
 async function remindNow({ businessId, invoiceId, channel, actor, req, now = new Date() }) {
   if (!CHANNELS.includes(channel)) throw new RemindError('Choose email or SMS');
-  const snap = await db.collection('invoices').doc(invoiceId).get();
-  if (!snap.exists || snap.data().businessId !== businessId) throw new RemindError('Invoice not found', 404);
-  const invoice = { id: snap.id, ...snap.data() };
+  const invoice = await db.one('select * from invoices where id = $1 and business_id = $2', [invoiceId, businessId]);
+  if (!invoice) throw new RemindError('Invoice not found', 404);
   if (!['sent', 'partial'].includes(invoice.status) || Number(invoice.amountDue || 0) - Number(invoice.amountPaid || 0) <= 0) {
     throw new RemindError('This invoice has nothing left to pay', 409);
   }
   if (channel === 'email' && !invoice.parentEmail) throw new RemindError('This invoice has no email address', 409);
   if (channel === 'sms' && !invoice.parentPhone) throw new RemindError('This invoice has no phone number', 409);
 
-  const bizSnap = await db.collection('users').doc(businessId).get();
-  const biz = { id: businessId, ...bizSnap.data() };
+  const biz = await db.one('select * from businesses where id = $1', [businessId]);
   const customer = await loadCustomer(businessId, invoice);
   if (isOptedOut(customer, channel)) {
     throw new RemindError(`This customer turned off ${channel === 'sms' ? 'SMS' : 'email'} reminders`, 409);
@@ -241,7 +232,7 @@ async function remindNow({ businessId, invoiceId, channel, actor, req, now = new
   });
   if (outcome === 'duplicate') throw new RemindError(`Already reminded by ${channel === 'sms' ? 'SMS' : 'email'} today`, 409);
   if (outcome !== 'sent') {
-    const r = (await reminderRef(invoiceId, `manual_${channel}_${today}`).get()).data() || {};
+    const r = (await db.one('select * from invoice_reminders where invoice_id = $1 and id = $2', [invoiceId, `manual_${channel}_${today}`])) || {};
     throw new RemindError(r.reason === 'quota' ? r.error : `Couldn’t send the reminder. ${r.reason === 'invalid_phone' ? 'Check the phone number.' : 'Try again later.'}`, r.reason === 'quota' ? 429 : 502);
   }
   await audit(businessId, 'invoice.reminded', { actor, req, target: { invoiceId, invoiceNumber: invoice.invoiceNumber }, meta: { channel } });

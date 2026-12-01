@@ -67,10 +67,9 @@ router.get('/auth-url', verifyFirebaseToken, (req, res) => {
 
 // GET /api/quickbooks/status — check if QB is connected for a business
 router.get('/status', verifyFirebaseToken, async (req, res) => {
-  const { db } = require('../config/firebase');
-  const businessId = req.user.uid;
-  const snap = await db.collection('quickbooks_tokens').doc(businessId).get();
-  return res.json({ connected: snap.exists, environment: snap.exists ? snap.data().environment : null });
+  const db = require('../config/db');
+  const row = await db.one('select environment from quickbooks_tokens where business_id = $1', [req.user.uid]);
+  return res.json({ connected: !!row, environment: row ? row.environment : null });
 });
 
 module.exports = router;

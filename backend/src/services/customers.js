@@ -3,8 +3,7 @@
 // incremented, so running an update twice (or out of order) is harmless.
 
 const crypto = require('crypto');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { nairobiYmd, toYmd } = require('../lib/dates');
 
 const MAX_INVOICES = 500;
@@ -24,9 +23,7 @@ function customerIdFor(businessId, invoice) {
   return crypto.createHash('sha256').update(`${businessId}|${key}`).digest('hex').slice(0, 24);
 }
 
-const customerRef = (businessId, id) => db.collection('users').doc(businessId).collection('customers').doc(id);
-
-const millis = (v) => (v?.toMillis ? v.toMillis() : v ? new Date(v).getTime() || 0 : 0);
+const millis = (v) => (v ? new Date(v).getTime() || 0 : 0);
 const balanceOf = (i) => Math.max(0, Number(i.amountDue || 0) - Number(i.amountPaid || 0));
 const isOpen = (i) => !['paid', 'cancelled'].includes(i.status) && balanceOf(i) > 0;
 
@@ -54,30 +51,40 @@ function summarizeCustomer(invoices, today = nairobiYmd()) {
   };
 }
 
+// Creates the customer row an invoice points at (invoices.customer_id is a
+// foreign key). Call inside the invoice's transaction; totals come later.
+async function ensureCustomer(c, businessId, customerId, invoice = {}) {
+  if (!businessId || !customerId) return;
+  await c.query(`insert into customers (business_id, id, name, email, phone) values ($1, $2, $3, $4, $5)
+                 on conflict do nothing`,
+  [businessId, customerId, invoice.parentName || null, invoice.parentEmail || null, invoice.parentPhone || null]);
+}
+
+const getCustomer = (businessId, id) =>
+  db.one('select * from customers where business_id = $1 and id = $2', [businessId, id]);
+
+const invoicesOf = (businessId, customerId) => db.query(
+  'select * from invoices where business_id = $1 and customer_id = $2 order by created_at desc limit $3',
+  [businessId, customerId, MAX_INVOICES]);
+
 // Recompute a customer's totals and contact details from their invoices.
 async function recomputeCustomer(businessId, customerId) {
   if (!businessId || !customerId) return null;
-  const snap = await db.collection('invoices')
-    .where('businessId', '==', businessId).where('customerId', '==', customerId)
-    .limit(MAX_INVOICES).get();
-  const ref = customerRef(businessId, customerId);
-  if (snap.empty) {
+  const invoices = await invoicesOf(businessId, customerId);
+  if (!invoices.length) {
     // Every invoice was deleted: keep the record (opt-outs live on it) but zero it.
-    await ref.set({ ...summarizeCustomer([]), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    await db.update('customers', { businessId, id: customerId }, summarizeCustomer([]), { returning: null });
     return null;
   }
-  const invoices = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const latest = invoices.reduce((a, b) => (millis(b.createdAt) >= millis(a.createdAt) ? b : a));
+  const latest = invoices[0];
   const summary = summarizeCustomer(invoices);
-  const existing = await ref.get();
-  await ref.set({
+  await db.insert('customers', {
+    businessId, id: customerId,
     name: latest.parentName || null,
     email: latest.parentEmail || null,
     phone: latest.parentPhone || null,
     ...summary,
-    updatedAt: FieldValue.serverTimestamp(),
-    ...(existing.exists ? {} : { createdAt: FieldValue.serverTimestamp(), emailOptOut: false, smsOptOut: false }),
-  }, { merge: true });
+  }, { onConflict: ['businessId', 'id'], returning: null });
   return summary;
 }
 
@@ -90,26 +97,19 @@ function touchCustomer(invoice) {
 
 // Invoices and payment history for the customer detail view.
 async function getCustomerDetail(businessId, customerId) {
-  const cSnap = await customerRef(businessId, customerId).get();
-  if (!cSnap.exists) return null;
-  const snap = await db.collection('invoices')
-    .where('businessId', '==', businessId).where('customerId', '==', customerId)
-    .limit(MAX_INVOICES).get();
-  const invoices = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => millis(b.createdAt) - millis(a.createdAt));
-  const ledgers = await Promise.all(invoices.slice(0, 100).map((inv) =>
-    db.collection('invoices').doc(inv.id).collection('payments').get()
-      .then((s) => s.docs.map((p) => ({ id: p.id, invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, ...p.data() })))));
-  const payments = ledgers.flat()
-    .filter((p) => Number(p.amount) > 0)
-    .map((p) => ({
-      invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, amount: Number(p.amount),
-      receiptNumber: p.receiptNumber || null, method: p.method || null, at: p.createdAt?.toDate?.() || null,
-    }))
-    .sort((a, b) => (b.at?.getTime() || 0) - (a.at?.getTime() || 0));
-  const c = cSnap.data();
+  const c = await getCustomer(businessId, customerId);
+  if (!c) return null;
+  const invoices = await invoicesOf(businessId, customerId);
+  const ids = invoices.slice(0, 100).map((i) => i.id);
+  const ledger = ids.length ? await db.query(
+    `select p.*, i.invoice_number from invoice_payments p join invoices i on i.id = p.invoice_id
+     where p.invoice_id = any($1) and p.amount > 0 order by p.created_at desc`, [ids]) : [];
+  const payments = ledger.map((p) => ({
+    invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, amount: Number(p.amount),
+    receiptNumber: p.receiptNumber || null, method: p.method || null, at: p.createdAt || null,
+  }));
   return {
-    customer: { id: customerId, ...c, lastPaymentAt: c.lastPaymentAt?.toDate?.() || null, lastInvoiceAt: c.lastInvoiceAt?.toDate?.() || null },
+    customer: c,
     invoices: invoices.map((i) => ({
       id: i.id, invoiceNumber: i.invoiceNumber, status: i.status, reference: i.reference || null,
       amountDue: Number(i.amountDue || 0), amountPaid: Number(i.amountPaid || 0), balance: balanceOf(i),
@@ -119,4 +119,4 @@ async function getCustomerDetail(businessId, customerId) {
   };
 }
 
-module.exports = { customerKey, customerIdFor, customerRef, summarizeCustomer, recomputeCustomer, touchCustomer, getCustomerDetail };
+module.exports = { customerKey, customerIdFor, ensureCustomer, getCustomer, summarizeCustomer, recomputeCustomer, touchCustomer, getCustomerDetail };

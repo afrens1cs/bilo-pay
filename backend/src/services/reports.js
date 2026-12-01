@@ -3,7 +3,7 @@
 // card — and the exports are built from the same report object, so the
 // screen, the CSV, the Excel file and the PDF statement always agree.
 
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { isYmd, nairobiYmd, addDays, diffDays } = require('../lib/dates');
 const { summarizeTransactions, statusOf, amountOf, isCounted, toDate } = require('../lib/txClassify');
 const { maskPhone } = require('../lib/phone');
@@ -35,21 +35,18 @@ const SOURCE_LABEL = { stk_push: 'M-Pesa prompt', c2b: 'M-Pesa Paybill/Till', pe
 const dayOf = (d) => (d ? nairobiYmd(d) : null);
 const timeOf = (d) => (d ? new Date(d.getTime() + 3 * 3600 * 1000).toISOString().slice(11, 16) : null);
 
-async function fetchRange(col, field, from, to, extra = (q) => q) {
-  const snap = await extra(col).where(field, '>=', startOf(from)).where(field, '<', startOf(addDays(to, 1)))
-    .orderBy(field, 'desc').limit(MAX_ROWS + 1).get();
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-}
+// One business's rows of `table` created in the range, newest first.
+// `table` is a fixed name from this file, never user input.
+const fetchRange = (table, businessId, from, to) => db.query(
+  `select * from ${table} where business_id = $1 and created_at >= $2 and created_at < $3
+   order by created_at desc limit $4`,
+  [businessId, startOf(from), startOf(addDays(to, 1)), MAX_ROWS + 1]);
 
 async function invoiceNumbers(ids) {
   const unique = [...new Set(ids.filter(Boolean))].slice(0, 1000);
-  const map = new Map();
-  for (let i = 0; i < unique.length; i += 300) {
-    const refs = unique.slice(i, i + 300).map((id) => db.collection('invoices').doc(id));
-    const snaps = refs.length ? await db.getAll(...refs) : [];
-    for (const s of snaps) if (s.exists) map.set(s.id, s.data().invoiceNumber || null);
-  }
-  return map;
+  if (!unique.length) return new Map();
+  const rows = await db.query('select id, invoice_number from invoices where id = any($1::text[])', [unique]);
+  return new Map(rows.map((r) => [r.id, r.invoiceNumber || null]));
 }
 
 // Pure: turns loaded documents into the report (used by tests too).
@@ -106,15 +103,14 @@ function buildReport({ range, txns, refunds, invoices, invoiceNo = new Map(), bi
 
 async function getReport(businessId, query) {
   const range = parseRange(query);
-  const userRef = db.collection('users').doc(businessId);
-  const [bizSnap, txns, refunds, invoices] = await Promise.all([
-    userRef.get(),
-    fetchRange(userRef.collection('transactions'), 'createdAt', range.from, range.to),
-    fetchRange(userRef.collection('refunds'), 'createdAt', range.from, range.to),
-    fetchRange(db.collection('invoices'), 'createdAt', range.from, range.to, (c) => c.where('businessId', '==', businessId)),
+  const [biz, txns, refunds, invoices] = await Promise.all([
+    db.one('select * from businesses where id = $1', [businessId]),
+    fetchRange('transactions', businessId, range.from, range.to),
+    fetchRange('refunds', businessId, range.from, range.to),
+    fetchRange('invoices', businessId, range.from, range.to),
   ]);
   const invoiceNo = await invoiceNumbers(txns.map((t) => t.invoiceId));
-  return buildReport({ range, txns: txns.slice(0, MAX_ROWS), refunds, invoices, invoiceNo, biz: bizSnap.data() || {}, truncated: txns.length > MAX_ROWS });
+  return buildReport({ range, txns: txns.slice(0, MAX_ROWS), refunds, invoices, invoiceNo, biz: biz || {}, truncated: txns.length > MAX_ROWS });
 }
 
 module.exports = { getReport, buildReport, parseRange, ReportError, MAX_DAYS, MAX_ROWS };

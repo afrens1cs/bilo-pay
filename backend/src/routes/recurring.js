@@ -2,7 +2,7 @@
 const express = require('express');
 const { verifyFirebaseToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
-const { createSchedule, updateSchedule, deleteSchedule, colRef, RecurringError } = require('../services/recurring');
+const { createSchedule, updateSchedule, deleteSchedule, listSchedules, RecurringError } = require('../services/recurring');
 const { actorFrom } = require('../services/audit');
 
 const router = express.Router();
@@ -16,8 +16,7 @@ const fail = (res, e, what) => {
 
 router.get('/', queryRateLimit, verifyFirebaseToken, async (req, res) => {
   try {
-    const snap = await colRef(req.user.uid).limit(200).get();
-    const schedules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const schedules = (await listSchedules(req.user.uid)).slice(0, 200);
     return res.json({ success: true, schedules });
   } catch (e) { return fail(res, e, 'load your schedules'); }
 });

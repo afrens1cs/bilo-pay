@@ -7,12 +7,11 @@
 // it becomes `timed_out` (a late success callback still wins: the money moved).
 //
 // Safe to run twice / on several instances: each payment is leased inside a
-// Firestore transaction before it is queried, and every outcome is recorded
+// database transaction before it is queried, and every outcome is recorded
 // idempotently. Runs every minute from server.js; `npm run reconcile:stk` runs once.
 
-const { Timestamp, FieldValue } = require('firebase-admin/firestore');
 const { stkQueryShortcode } = require('../lib/mpesaParties');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { querySTKStatus, getBusinessCredentials } = require('./daraja');
 const { recordStkSuccess, recordStkFailure } = require('./mpesaPayments');
 const { interpretQuery } = require('../lib/mpesaResultCodes');
@@ -23,7 +22,7 @@ const LEASE_MS = 60 * 1000;
 const BATCH = 100;
 const LOOKBACK_HOURS = 48; // older pending rows are left to the daily report
 
-const toMs = (v) => (v?.toMillis ? v.toMillis() : v instanceof Date ? v.getTime() : Number(v) || 0);
+const toMs = (v) => (v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) || 0 : Number(v) || 0);
 
 // When attempt `n` (0-based) is due for a payment created at `createdMs`.
 function dueAt(createdMs, n) {
@@ -45,18 +44,17 @@ function nextAction(tx, nowMs) {
 
 // Claims one attempt on a payment. Returns the fresh data, or null if someone
 // else holds it or it no longer needs checking.
-async function lease(ref, nowMs) {
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists) return null;
-    const data = snap.data();
+async function lease(id, nowMs) {
+  return db.tx(async (c) => {
+    const data = await c.one('select * from transactions where id = $1 for update', [id]);
+    if (!data) return null;
     const action = nextAction(data, nowMs);
     if (action === 'query') {
-      tx.update(ref, {
-        leaseUntil: nowMs + LEASE_MS,
-        queryAttempts: FieldValue.increment(1),
-        lastQueriedAt: FieldValue.serverTimestamp(),
-      });
+      await c.update('transactions', { id }, {
+        leaseUntil: new Date(nowMs + LEASE_MS),
+        queryAttempts: (data.queryAttempts || 0) + 1,
+        lastQueriedAt: db.NOW,
+      }, { returning: null });
       return { action, data };
     }
     if (action === 'time_out') return { action, data };
@@ -67,13 +65,10 @@ async function lease(ref, nowMs) {
 async function runStkReconciler({ now = new Date() } = {}) {
   const nowMs = now.getTime();
   const stats = { scanned: 0, queried: 0, success: 0, failed: 0, timedOut: 0, stillPending: 0, errors: 0 };
-  const snap = await db.collectionGroup('transactions')
-    .where('status', '==', 'pending')
-    .where('createdAt', '>=', Timestamp.fromMillis(nowMs - LOOKBACK_HOURS * 3600 * 1000))
-    .where('createdAt', '<=', Timestamp.fromMillis(nowMs - SCHEDULE_MIN[0] * 60 * 1000))
-    .orderBy('createdAt', 'asc')
-    .limit(BATCH)
-    .get();
+  const rows = await db.query(
+    `select * from transactions where status = 'pending' and source = 'stk_push'
+       and created_at between $1 and $2 order by created_at limit $3`,
+    [new Date(nowMs - LOOKBACK_HOURS * 3600 * 1000), new Date(nowMs - SCHEDULE_MIN[0] * 60 * 1000), BATCH]);
 
   const credsCache = new Map();
   const credsFor = async (businessId) => {
@@ -81,16 +76,16 @@ async function runStkReconciler({ now = new Date() } = {}) {
     return credsCache.get(businessId);
   };
 
-  for (const doc of snap.docs) {
+  for (const row of rows) {
     stats.scanned += 1;
-    if (!['query', 'time_out'].includes(nextAction(doc.data(), nowMs))) continue;
-    const businessId = doc.data().businessId || doc.ref.parent.parent.id;
+    if (!['query', 'time_out'].includes(nextAction(row, nowMs))) continue;
+    const { businessId, id } = row;
     try {
-      const claimed = await lease(doc.ref, nowMs);
+      const claimed = await lease(id, nowMs);
       if (!claimed) continue;
 
       if (claimed.action === 'time_out') {
-        if (await recordStkFailure({ ref: doc.ref, businessId, status: 'timed_out', source: 'reconciler', resultDesc: `No result after ${MAX_ATTEMPTS} status checks` })) {
+        if (await recordStkFailure({ txId: id, businessId, status: 'timed_out', source: 'reconciler', resultDesc: `No result after ${MAX_ATTEMPTS} status checks` })) {
           stats.timedOut += 1;
         }
         continue;
@@ -100,7 +95,7 @@ async function runStkReconciler({ now = new Date() } = {}) {
       const biz = await credsFor(businessId);
       let q;
       try {
-        const raw = await querySTKStatus(doc.id, biz ? { shortcode: stkQueryShortcode(biz), passkey: biz.passkey } : {});
+        const raw = await querySTKStatus(id, biz ? { shortcode: stkQueryShortcode(biz), passkey: biz.passkey } : {});
         q = interpretQuery(raw);
       } catch {
         q = { outcome: 'pending' }; // query unavailable / still processing: try again next slot
@@ -108,12 +103,12 @@ async function runStkReconciler({ now = new Date() } = {}) {
 
       if (q.outcome === 'success') {
         const r = await recordStkSuccess({
-          ref: doc.ref, businessId, txData: { ...claimed.data, checkoutRequestId: doc.id },
+          businessId, txData: { ...claimed.data, checkoutRequestId: id },
           receiptNumber: null, amount: claimed.data.amount, source: 'reconciler',
         });
         if (r.claimed) stats.success += 1;
       } else if (q.outcome === 'failed') {
-        if (await recordStkFailure({ ref: doc.ref, businessId, resultCode: q.resultCode, resultDesc: q.resultDesc, source: 'reconciler' })) {
+        if (await recordStkFailure({ txId: id, businessId, resultCode: q.resultCode, resultDesc: q.resultDesc, source: 'reconciler' })) {
           stats.failed += 1;
         }
       } else {
@@ -121,7 +116,7 @@ async function runStkReconciler({ now = new Date() } = {}) {
       }
     } catch (e) {
       stats.errors += 1;
-      console.error(`[StkReconciler] ${doc.id}: ${e.message}`);
+      console.error(`[StkReconciler] ${id}: ${e.message}`);
     }
   }
 

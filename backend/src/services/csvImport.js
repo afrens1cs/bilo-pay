@@ -6,8 +6,7 @@
 // (* required; each invoice needs an email or a phone.)
 
 const crypto = require('crypto');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { parseCsv } = require('../lib/csv');
 const { validateInvoiceDraft, sendChannels } = require('../lib/invoiceInput');
 const { maskPhone } = require('../lib/phone');
@@ -130,38 +129,33 @@ async function commitImport({ biz, businessId, importId, csv, send, actor, req }
   const preview = previewImport(csv);
   if (!preview.valid) throw new ImportError('No valid rows to import. Fix the errors and upload again');
 
-  const importRef = db.collection('users').doc(businessId).collection('imports').doc(importId);
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(importRef);
-    if (snap.exists && snap.data().fingerprint !== preview.fingerprint) {
-      throw new ImportError('This import was already used for a different file. Upload the file again', 409);
-    }
-    if (!snap.exists) {
-      tx.create(importRef, {
-        fingerprint: preview.fingerprint, status: 'running', rows: preview.invoices.length,
-        valid: preview.valid, invalid: preview.invalid, createdAt: FieldValue.serverTimestamp(),
-        createdBy: actor?.uid || null,
-      });
-    }
-  });
+  await db.insert('imports', {
+    id: importId, businessId,
+    fingerprint: preview.fingerprint, status: 'running', rows: preview.invoices.length,
+    valid: preview.valid, invalid: preview.invalid, createdBy: actor?.uid || null,
+  }, { onConflict: 'do nothing', returning: null });
+  const existing = await db.one('select fingerprint from imports where id = $1 and business_id = $2', [importId, businessId]);
+  if (!existing || existing.fingerprint !== preview.fingerprint) {
+    throw new ImportError('This import was already used for a different file. Upload the file again', 409);
+  }
 
   const docIdFor = (key) => `imp_${crypto.createHash('sha256').update(`${businessId}|${importId}|${key}`).digest('hex').slice(0, 24)}`;
   let created = 0, skipped = 0;
   const fresh = [];
   await pool(preview._drafts, CONCURRENCY, async (d) => {
     const docId = docIdFor(d.key);
-    if ((await db.collection('invoices').doc(docId).get()).exists) { skipped++; return; }
+    if (await db.one('select 1 from invoices where id = $1', [docId])) { skipped++; return; }
     try {
       const inv = await createInvoice({ businessId, payload: { ...d._value, source: 'csv', importId, docId } });
       created++;
       fresh.push(inv);
     } catch (e) {
-      if (e.code === 6 || /ALREADY_EXISTS/.test(e.message)) { skipped++; return; } // a parallel commit made it
+      if (e.code === '23505') { skipped++; return; } // a parallel commit made it
       throw e;
     }
   });
 
-  await importRef.update({ status: 'done', created: FieldValue.increment(created), finishedAt: FieldValue.serverTimestamp() });
+  await db.query(`update imports set status = 'done', created = created + $2, finished_at = now() where id = $1`, [importId, created]);
   await audit(businessId, 'invoice.imported', { actor, req, target: { importId }, meta: { created, skipped, invalid: preview.invalid } });
 
   // Send in the background, one at a time (gentle on the email/SMS providers).

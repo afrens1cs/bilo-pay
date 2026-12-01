@@ -54,7 +54,7 @@ const json = (v) => new Json(v);
 // Postgres arrays (use json() to force JSON).
 function param(v) {
   if (v === undefined) return null;
-  if (v instanceof Json) return JSON.stringify(v.v);
+  if (v instanceof Json) return v.v == null ? null : JSON.stringify(v.v);
   if (v && typeof v === 'object' && !(v instanceof Date) && !Buffer.isBuffer(v) && !Array.isArray(v)) return JSON.stringify(v);
   if (Array.isArray(v) && v.some((x) => x && typeof x === 'object')) return JSON.stringify(v);
   return v;

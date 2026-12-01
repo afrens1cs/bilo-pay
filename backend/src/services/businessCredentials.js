@@ -1,14 +1,12 @@
 // Merchants' M-Pesa credentials. The shortcode, account type and account
-// number are not secret and live on users/{uid} (the dashboard shows them).
-// The Daraja passkey is encrypted (lib/secretBox) in business_secrets/{uid},
+// number are not secret and live on businesses (the dashboard shows them).
+// The Daraja passkey is encrypted (lib/secretBox) in business_secrets,
 // which no client can read or write. Every change is audited.
 
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { encrypt, decrypt, keyIdOf } = require('../lib/secretBox');
 const { audit } = require('./audit');
 
-const secretsRef = (businessId) => db.collection('business_secrets').doc(businessId);
 
 class CredentialsError extends Error {}
 
@@ -33,29 +31,25 @@ function validateMpesaInput({ shortcode, passkey, accountType, accountNumber, st
 // Saves credentials. `passkey` may be omitted to keep the stored one.
 async function saveMpesaCredentials(businessId, input, { actor, req } = {}) {
   const v = validateMpesaInput(input);
-  const userRef = db.collection('users').doc(businessId);
 
-  const changed = await db.runTransaction(async (tx) => {
-    const [userSnap, secretSnap] = await Promise.all([tx.get(userRef), tx.get(secretsRef(businessId))]);
-    if (!userSnap.exists) throw new CredentialsError('Business not found.');
-    const before = userSnap.data();
-    const hasPasskey = secretSnap.exists || !!before.passkey;
-    if (!v.passkey && !hasPasskey) throw new CredentialsError('Enter your Daraja passkey.');
+  const changed = await db.tx(async (c) => {
+    const before = await c.one('select * from businesses where id = $1 for update', [businessId]);
+    if (!before) throw new CredentialsError('Business not found.');
+    const secret = await c.one('select 1 from business_secrets where business_id = $1', [businessId]);
+    if (!v.passkey && !secret) throw new CredentialsError('Enter your Daraja passkey.');
 
-    const passkey = v.passkey || (secretSnap.exists ? null : before.passkey); // migrate a legacy plaintext one
-    if (passkey) {
-      tx.set(secretsRef(businessId), { passkeyEnc: encrypt(passkey), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    if (v.passkey) {
+      await c.insert('business_secrets', { businessId, passkeyEnc: encrypt(v.passkey), updatedAt: db.NOW },
+        { onConflict: 'businessId', returning: null });
     }
-    tx.update(userRef, {
+    await c.update('businesses', { id: businessId }, {
       shortcode: v.shortcode,
       accountType: v.accountType,
       accountNumber: v.accountNumber,
       storeNumber: v.storeNumber,
-      passkey: FieldValue.delete(),
       mpesaPasskeySet: true,
-      mpesaUpdatedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+      mpesaUpdatedAt: db.NOW,
+    }, { returning: null });
     return {
       shortcode: before.shortcode !== v.shortcode,
       accountType: before.accountType !== v.accountType,
@@ -72,21 +66,19 @@ async function saveMpesaCredentials(businessId, input, { actor, req } = {}) {
   return { shortcode: v.shortcode, accountType: v.accountType, accountNumber: v.accountNumber, storeNumber: v.storeNumber, mpesaPasskeySet: true };
 }
 
-// Low-level: encrypt and store a passkey, removing any plaintext copy.
-// Used by the seed/update scripts and the migration.
+// Low-level: encrypt and store a passkey. Used by the seed/update scripts.
 async function storePasskey(businessId, passkey) {
-  const batch = db.batch();
-  batch.set(secretsRef(businessId), { passkeyEnc: encrypt(String(passkey).trim()), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-  batch.set(db.collection('users').doc(businessId), { passkey: FieldValue.delete(), mpesaPasskeySet: true }, { merge: true });
-  await batch.commit();
+  await db.tx(async (c) => {
+    await c.insert('business_secrets', { businessId, passkeyEnc: encrypt(String(passkey).trim()), updatedAt: db.NOW },
+      { onConflict: 'businessId', returning: null });
+    await c.update('businesses', { id: businessId }, { mpesaPasskeySet: true }, { returning: null });
+  });
 }
 
-// The decrypted passkey for a business (falls back to a legacy plaintext
-// field until the migration has run). Backend use only, never send it out.
-async function loadPasskey(businessId, biz = null) {
-  const snap = await secretsRef(businessId).get();
-  if (snap.exists && snap.data().passkeyEnc) return decrypt(snap.data().passkeyEnc);
-  return biz?.passkey || null;
+// The decrypted passkey for a business. Backend use only, never send it out.
+async function loadPasskey(businessId) {
+  const row = await db.one('select passkey_enc from business_secrets where business_id = $1', [businessId]);
+  return row?.passkeyEnc ? decrypt(row.passkeyEnc) : null;
 }
 
-module.exports = { saveMpesaCredentials, storePasskey, loadPasskey, validateMpesaInput, CredentialsError, secretsRef, keyIdOf };
+module.exports = { saveMpesaCredentials, storePasskey, loadPasskey, validateMpesaInput, CredentialsError, keyIdOf };

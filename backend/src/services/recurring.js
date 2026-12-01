@@ -1,4 +1,4 @@
-// Recurring invoices: a schedule (users/{uid}/recurring/{id}) that issues a
+// Recurring invoices: a schedule (recurring_schedules row) that issues a
 // copy of its invoice template every N days/weeks/months between a start and
 // an optional end date.
 //
@@ -8,8 +8,7 @@
 // on the next run (the invoice exists, so it is not made again).
 
 const crypto = require('crypto');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { validateInvoiceDraft, sendChannels } = require('../lib/invoiceInput');
 const { isYmd, nairobiYmd, addDays, nthRun } = require('../lib/dates');
 const { createInvoice } = require('./invoices');
@@ -24,7 +23,25 @@ class RecurringError extends Error {
   constructor(message, status = 400, fieldErrors) { super(message); this.status = status; this.fieldErrors = fieldErrors; }
 }
 
-const colRef = (businessId) => db.collection('users').doc(businessId).collection('recurring');
+// Row <-> schedule object (the API and the logic use interval/send objects).
+function fromRow(r) {
+  if (!r) return null;
+  const { intervalUnit, intervalEvery, sendEmail, sendSms, ...rest } = r;
+  return { ...rest, interval: { unit: intervalUnit, every: intervalEvery }, send: { email: sendEmail, sms: sendSms } };
+}
+function toRow(v) {
+  const { interval, send, template, ...rest } = v;
+  return {
+    ...rest,
+    ...(template ? { template: db.json(template) } : {}),
+    ...(interval ? { intervalUnit: interval.unit, intervalEvery: interval.every } : {}),
+    ...(send ? { sendEmail: send.email !== false, sendSms: send.sms === true } : {}),
+  };
+}
+const getSchedule = async (businessId, id) =>
+  fromRow(await db.one('select * from recurring_schedules where id = $1 and business_id = $2', [id, businessId]));
+const listSchedules = async (businessId) =>
+  (await db.query('select * from recurring_schedules where business_id = $1 order by created_at desc', [businessId])).map(fromRow);
 
 // Pure: validates a schedule. `existing` = the stored schedule when editing
 // (interval and start date can't change after creation).
@@ -76,23 +93,18 @@ const ended = (s, date) => !!s.endDate && date > s.endDate;
 async function createSchedule({ businessId, input, actor, req }) {
   const { value, errors } = validateSchedule(input);
   if (errors) throw new RecurringError(Object.values(errors)[0], 400, errors);
-  const ref = colRef(businessId).doc();
-  const doc = {
+  const doc = fromRow(await db.insert('recurring_schedules', toRow({
     ...value, businessId, active: true, status: 'active', runCount: 0,
     nextRunDate: value.startDate, lastRunDate: null, lastInvoiceId: null,
-    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-  };
-  await ref.create(doc);
-  await audit(businessId, 'recurring.created', { actor, req, target: { recurringId: ref.id }, meta: { interval: value.interval, amount: value.template.amountDue } });
-  return { id: ref.id, ...doc };
+  })));
+  await audit(businessId, 'recurring.created', { actor, req, target: { recurringId: doc.id }, meta: { interval: value.interval, amount: value.template.amountDue } });
+  return doc;
 }
 
 async function updateSchedule({ businessId, id, input, actor, req, today = nairobiYmd() }) {
-  const ref = colRef(businessId).doc(id);
-  const snap = await ref.get();
-  if (!snap.exists) throw new RecurringError('Schedule not found', 404);
-  const s = snap.data();
-  const patch = { updatedAt: FieldValue.serverTimestamp() };
+  const s = await getSchedule(businessId, id);
+  if (!s) throw new RecurringError('Schedule not found', 404);
+  const patch = {};
 
   if (input.template || input.endDate !== undefined || input.dueInDays !== undefined || input.send || input.name) {
     const { value, errors } = validateSchedule({
@@ -117,15 +129,16 @@ async function updateSchedule({ businessId, id, input, actor, req, today = nairo
       Object.assign(patch, { active: false, status: 'paused' });
     }
   }
-  await ref.update(patch);
+  const updated = Object.keys(patch).length
+    ? fromRow(await db.update('recurring_schedules', { id, businessId }, toRow(patch)))
+    : s;
   await audit(businessId, 'recurring.updated', { actor, req, target: { recurringId: id }, meta: { fields: Object.keys(input || {}) } });
-  return { id, ...s, ...patch };
+  return updated;
 }
 
 async function deleteSchedule({ businessId, id, actor, req }) {
-  const ref = colRef(businessId).doc(id);
-  if (!(await ref.get()).exists) throw new RecurringError('Schedule not found', 404);
-  await ref.delete(); // invoices already issued stay (they keep recurringId)
+  // Invoices already issued stay (their recurring_id is set to null by the FK).
+  if (!(await db.remove('recurring_schedules', { id, businessId }))) throw new RecurringError('Schedule not found', 404);
   await audit(businessId, 'recurring.deleted', { actor, req, target: { recurringId: id } });
 }
 
@@ -133,39 +146,37 @@ const runInvoiceId = (businessId, scheduleId, runDate) =>
   `rec_${crypto.createHash('sha256').update(`${businessId}|${scheduleId}|${runDate}`).digest('hex').slice(0, 24)}`;
 
 // Issues one due run of a schedule. Returns 'created' | 'exists' | 'skipped'.
-async function runOnce(ref, s, biz) {
+async function runOnce(s, biz) {
   const runDate = s.nextRunDate;
-  const docId = runInvoiceId(s.businessId, ref.id, runDate);
+  const docId = runInvoiceId(s.businessId, s.id, runDate);
   let invoice = null;
   let outcome = 'exists';
-  if (!(await db.collection('invoices').doc(docId).get()).exists) {
+  if (!(await db.one('select 1 from invoices where id = $1', [docId]))) {
     try {
       invoice = await createInvoice({
         businessId: s.businessId,
         payload: {
           ...s.template, issueDate: runDate, dueDate: addDays(runDate, s.dueInDays || 0),
-          source: 'recurring', recurringId: ref.id, recurringRunDate: runDate, docId,
+          source: 'recurring', recurringId: s.id, recurringRunDate: runDate, docId,
         },
       });
       outcome = 'created';
     } catch (e) {
-      if (!(e.code === 6 || /ALREADY_EXISTS/.test(e.message))) throw e;
+      if (e.code !== '23505') throw e; // unique violation: another run made it
     }
   }
 
-  // Advance only if nobody else did (compare-and-set on nextRunDate).
-  const advanced = await db.runTransaction(async (tx) => {
-    const cur = await tx.get(ref);
-    if (!cur.exists || cur.data().nextRunDate !== runDate) return false;
-    const c = cur.data();
-    const n = (c.runCount || 0) + 1;
-    const next = nthRun(c.startDate, c.interval.unit, c.interval.every, n);
-    const done = ended(c, next);
-    tx.update(ref, {
+  // Advance only if nobody else did (compare-and-set on next_run_date).
+  const advanced = await db.tx(async (c) => {
+    const cur = fromRow(await c.one('select * from recurring_schedules where id = $1 for update', [s.id]));
+    if (!cur || cur.nextRunDate !== runDate) return false;
+    const n = (cur.runCount || 0) + 1;
+    const next = nthRun(cur.startDate, cur.interval.unit, cur.interval.every, n);
+    const done = ended(cur, next);
+    await c.update('recurring_schedules', { id: s.id }, {
       runCount: n, nextRunDate: next, lastRunDate: runDate, lastInvoiceId: docId,
       ...(done ? { active: false, status: 'ended' } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    }, { returning: null });
     return true;
   });
 
@@ -180,42 +191,41 @@ async function runOnce(ref, s, biz) {
 async function runRecurring({ now = new Date() } = {}) {
   const today = nairobiYmd(now);
   const tally = { created: 0, exists: 0, skipped: 0, ended: 0, errors: 0 };
-  const snap = await db.collectionGroup('recurring')
-    .where('active', '==', true).where('nextRunDate', '<=', today)
-    .limit(BATCH).get();
+  const due = (await db.query(
+    'select * from recurring_schedules where active and next_run_date <= $1 order by next_run_date limit $2',
+    [today, BATCH])).map(fromRow);
   const bizCache = new Map();
 
-  for (const doc of snap.docs) {
-    let s = doc.data();
+  for (let s of due) {
+    const id = s.id;
     try {
       if (!bizCache.has(s.businessId)) {
-        const b = await db.collection('users').doc(s.businessId).get();
-        bizCache.set(s.businessId, b.exists ? { id: b.id, ...b.data() } : null);
+        bizCache.set(s.businessId, await db.one('select * from businesses where id = $1', [s.businessId]));
       }
       const biz = bizCache.get(s.businessId);
       if (!biz?.isActive) { tally.skipped++; continue; }
 
       for (let i = 0; i < MAX_CATCH_UP && s.active && s.nextRunDate <= today; i++) {
         if (ended(s, s.nextRunDate)) {
-          await doc.ref.update({ active: false, status: 'ended', updatedAt: FieldValue.serverTimestamp() });
+          await db.update('recurring_schedules', { id }, { active: false, status: 'ended' }, { returning: null });
           tally.ended++;
           break;
         }
-        tally[await runOnce(doc.ref, s, biz)]++;
-        s = (await doc.ref.get()).data();
+        tally[await runOnce(s, biz)]++;
+        s = fromRow(await db.one('select * from recurring_schedules where id = $1', [id]));
         if (!s) break;
       }
     } catch (e) {
       tally.errors++;
-      console.error(`[Recurring] Schedule ${doc.id} failed: ${e.message}`);
+      console.error(`[Recurring] Schedule ${id} failed: ${e.message}`);
     }
   }
-  if (snap.size) console.log(`[Recurring] ${today}: ${tally.created} created, ${tally.exists} already existed, ${tally.ended} ended, ${tally.errors} errors`);
+  if (due.length) console.log(`[Recurring] ${today}: ${tally.created} created, ${tally.exists} already existed, ${tally.ended} ended, ${tally.errors} errors`);
   return tally;
 }
 
 module.exports = {
   validateSchedule, nextOnOrAfter, runInvoiceId,
   createSchedule, updateSchedule, deleteSchedule, runRecurring,
-  RecurringError, colRef,
+  getSchedule, listSchedules, RecurringError,
 };

@@ -2,6 +2,8 @@
 // and import preview, reminder rules, customer totals, recurring schedules,
 // opt-out tokens and SMS text.
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:1';
+// Pure-logic tests: config/db creates a lazy pool that never connects here.
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://unit-test@127.0.0.1:1/none';
 process.env.GCLOUD_PROJECT = process.env.GCLOUD_PROJECT || 'demo-bilohub';
 process.env.APP_BASE_URL = 'https://pay.example';
 

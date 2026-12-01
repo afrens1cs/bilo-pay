@@ -1,7 +1,7 @@
 // On-demand reconciliation (same check the daily cron runs).
 //   npm run reconcile                      # last 48 h, sends alert email if configured
 //   npm run reconcile -- --hours 168 --no-alert
-// Uses whichever Firebase project FIREBASE_SERVICE_ACCOUNT_JSON points at.
+// Uses whichever database DATABASE_URL points at.
 require('dotenv').config();
 const { runReconciliation } = require('../services/reconciliation');
 

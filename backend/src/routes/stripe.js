@@ -1,6 +1,5 @@
 const express = require('express');
 const { body, validationResult } = require('express-validator');
-const { FieldValue } = require('firebase-admin/firestore');
 
 const {
   createConnectedAccount,
@@ -10,7 +9,9 @@ const {
 } = require('../services/stripe');
 const { findOrCreateContact, updateContactPayment, createContactNote } = require('../services/ghl');
 const { getBusinessCredentials } = require('../services/daraja');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
+const { auditEvent } = require('../services/audit');
+const { maskPhone } = require('../lib/phone');
 const { verifyFirebaseToken } = require('../middleware/auth');
 
 const router = express.Router();
@@ -101,8 +102,8 @@ router.post(
         }
       );
 
-      await db.collection('stripe_transactions').doc(intent.id).set({
-        paymentIntentId: intent.id,
+      await db.insert('stripe_transactions', {
+        id: intent.id,
         businessId,
         amount: parseInt(amount, 10),
         currency: currency.toLowerCase(),
@@ -112,22 +113,15 @@ router.post(
         customerPhone: customerPhone || null,
         customerEmail: customerEmail || null,
         description: description || null,
-        ghlContactId: null,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+      }, { onConflict: 'id', returning: null });
 
-      await db.collection('mpesa_audit_log').add({
-        event: 'card_payment_initiated',
+      await auditEvent(businessId, 'card_payment_initiated', {
         paymentIntentId: intent.id,
-        businessId,
         method: 'card',
         amount: parseInt(amount, 10),
         currency: currency.toLowerCase(),
-        phone: customerPhone || null,
-        timestamp: FieldValue.serverTimestamp(),
-        success: true,
-      });
+        phone: customerPhone ? maskPhone(String(customerPhone)) : null,
+      }, { success: true });
 
       return res.json({
         success: true,
@@ -172,22 +166,17 @@ router.post('/webhook', async (req, res) => {
         const intent = event.data.object;
         const { businessId, customerPhone } = intent.metadata;
 
-        await db.collection('stripe_transactions').doc(intent.id).update({
+        await db.update('stripe_transactions', { id: intent.id }, {
           status: 'succeeded',
-          completedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+          completedAt: db.NOW,
+        }, { returning: null });
 
-        await db.collection('mpesa_audit_log').add({
-          event: 'card_payment_succeeded',
+        await auditEvent(businessId, 'card_payment_succeeded', {
           paymentIntentId: intent.id,
-          businessId: businessId || null,
           method: 'card',
           amount: intent.amount,
           currency: intent.currency,
-          timestamp: FieldValue.serverTimestamp(),
-          success: true,
-        });
+        }, { success: true });
 
         console.log(`[Stripe Webhook] payment_intent.succeeded: ${intent.id} ${intent.amount} ${intent.currency}`);
 
@@ -200,7 +189,7 @@ router.post('/webhook', async (req, res) => {
             });
 
             if (contactId) {
-              await db.collection('stripe_transactions').doc(intent.id).update({ ghlContactId: contactId });
+              await db.update('stripe_transactions', { id: intent.id }, { ghlContactId: contactId }, { returning: null });
 
               await updateContactPayment({
                 contactId,
@@ -223,23 +212,16 @@ router.post('/webhook', async (req, res) => {
         const { businessId } = intent.metadata;
         const failureMessage = intent.last_payment_error?.message || 'Payment failed';
 
-        await db.collection('stripe_transactions').doc(intent.id).update({
-          status: 'failed',
-          failureMessage,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        // The failure message is kept in the audit log (stripe_transactions has no column for it).
+        await db.update('stripe_transactions', { id: intent.id }, { status: 'failed' }, { returning: null });
 
-        await db.collection('mpesa_audit_log').add({
-          event: 'card_payment_failed',
+        await auditEvent(businessId, 'card_payment_failed', {
           paymentIntentId: intent.id,
-          businessId: businessId || null,
           method: 'card',
           amount: intent.amount,
           currency: intent.currency,
           failureMessage,
-          timestamp: FieldValue.serverTimestamp(),
-          success: false,
-        });
+        }, { success: false });
 
         console.log(`[Stripe Webhook] payment_intent.payment_failed: ${intent.id} — ${failureMessage}`);
       } else {

@@ -1,6 +1,8 @@
 // Phase 3 pure logic: report totals (and parity with the hero card), date
 // ranges, refund math, Paybill vs Till STK parties, and the export files.
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:1';
+// Pure-logic tests: config/db creates a lazy pool that never connects here.
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://unit-test@127.0.0.1:1/none';
 process.env.GCLOUD_PROJECT = process.env.GCLOUD_PROJECT || 'demo-bilohub';
 
 const { test } = require('node:test');

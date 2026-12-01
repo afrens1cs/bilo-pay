@@ -3,36 +3,42 @@
 // date order, so QuickBooks ends up matching BiloPay.
 //
 // Safe to re-run: invoices/credit notes are skipped once they have a QB id,
-// payments once their ledger entry (or transaction) is marked qbSyncedAt, and
+// payments once their ledger entry (or transaction) has qb_synced_at set, and
 // every create carries an Intuit requestid. A failure stops only that
 // invoice's remaining steps; re-running picks up where it stopped.
 
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { runQBOp, errText } = require('./qbSync');
-const { receiptDocId } = require('../lib/money');
 
 const METHOD_LABEL = { mpesa: 'M-Pesa', pesapal: 'Card/Bank Transfer (Pesapal)' };
-const millis = (ts) => (ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0);
+const millis = (ts) => (ts ? new Date(ts).getTime() || 0 : 0);
+const groupBy = (rows, key) => rows.reduce((m, r) => m.set(r[key], [...(m.get(r[key]) || []), r]), new Map());
 
 async function isConnected(businessId) {
-  return (await db.collection('quickbooks_tokens').doc(businessId).get()).exists;
+  return !!(await db.one('select 1 as ok from quickbooks_tokens where business_id = $1', [businessId]));
 }
 
 // Returns [{ group, op, args, label, at }] in the order they must run.
 async function planBackfill(businessId) {
   const steps = [];
-  const invSnap = await db.collection('invoices').where('businessId', '==', businessId).get();
-  const invoices = invSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
-    .sort((a, b) => millis(a.createdAt) - millis(b.createdAt));
+  const [invoices, ledgerRows, cnRows, pendingCredit] = await Promise.all([
+    db.query('select * from invoices where business_id = $1 order by created_at', [businessId]),
+    db.query(`select p.* from invoice_payments p join invoices i on i.id = p.invoice_id
+               where i.business_id = $1 order by p.created_at`, [businessId]),
+    db.query('select * from credit_notes where business_id = $1 order by created_at', [businessId]),
+    db.query(`select distinct a.invoice_id from invoice_credit_applications a join invoices i on i.id = a.invoice_id
+               where i.business_id = $1 and a.qb_payment_id is null`, [businessId]),
+  ]);
+  const ledgerByInvoice = groupBy(ledgerRows, 'invoiceId');
+  const cnByInvoice = groupBy(cnRows, 'invoiceId');
+  const creditPending = new Set(pendingCredit.map((r) => r.invoiceId));
 
   for (const inv of invoices) {
     const group = inv.invoiceNumber || inv.id;
     if (!inv.parentEmail) continue; // nothing to bill in QB
 
-    const ledger = (await inv.ref.collection('payments').get()).docs
-      .map((d) => ({ id: d.id, path: d.ref.path, ...d.data() }));
-    const creditNotes = (await db.collection('credit_notes').where('invoiceId', '==', inv.id).get()).docs
-      .map((d) => ({ id: d.id, ...d.data() }));
+    const ledger = ledgerByInvoice.get(inv.id) || [];
+    const creditNotes = cnByInvoice.get(inv.id) || [];
     const legacyPaid = ledger.length === 0 && Number(inv.amountPaid) > 0 && inv.receiptNumber;
     const hasHistory = ledger.length > 0 || creditNotes.length > 0 || legacyPaid;
 
@@ -42,7 +48,7 @@ async function planBackfill(businessId) {
     if (!inv.qbInvoiceId) {
       steps.push({ group, op: 'create', args: { invoiceId: inv.id }, label: `Invoice ${group} (KES ${inv.totalAmount ?? inv.amountDue})`, at: millis(inv.createdAt) });
     }
-    if ((inv.creditsApplied || []).some((u) => !u.qbPaymentId)) {
+    if (creditPending.has(inv.id)) {
       steps.push({ group, op: 'applyCredit', args: { invoiceId: inv.id }, label: `Family credit applied to ${group}`, at: millis(inv.createdAt) });
     }
 
@@ -61,7 +67,7 @@ async function planBackfill(businessId) {
         args: {
           businessId, invoiceId: inv.id, email: inv.parentEmail, name: inv.parentName || null,
           amount: p.amount, currency: inv.currency || 'KES', receiptNumber: p.receiptNumber,
-          paymentMethod: METHOD_LABEL[p.method] || 'M-Pesa', markPath: p.path,
+          paymentMethod: METHOD_LABEL[p.method] || 'M-Pesa', mark: { table: 'invoice_payments', invoiceId: inv.id, id: p.id },
         },
       });
     }
@@ -73,7 +79,7 @@ async function planBackfill(businessId) {
         args: {
           businessId, invoiceId: inv.id, email: inv.parentEmail, name: inv.parentName || null,
           amount: Number(inv.amountPaid), currency: inv.currency || 'KES', receiptNumber: inv.receiptNumber,
-          paymentMethod: 'M-Pesa', markPath: inv.ref.path,
+          paymentMethod: 'M-Pesa', mark: { table: 'invoices', id: inv.id },
         },
       });
     }
@@ -81,10 +87,9 @@ async function planBackfill(businessId) {
   }
 
   // M-Pesa payments not tied to an invoice → Sales Receipts.
-  const txSnap = await db.collection('users').doc(businessId).collection('transactions')
-    .where('status', '==', 'success').get();
-  txSnap.docs
-    .map((d) => ({ path: d.ref.path, ...d.data() }))
+  const txns = await db.query(
+    "select * from transactions where business_id = $1 and status = 'success' and invoice_id is null", [businessId]);
+  txns
     .filter((t) => !t.invoiceId && t.customerEmail && t.receiptNumber && !t.qbSyncedAt)
     .sort((a, b) => millis(a.completedAt) - millis(b.completedAt))
     .forEach((t) => steps.push({
@@ -94,7 +99,7 @@ async function planBackfill(businessId) {
         businessId, invoiceId: null, email: t.customerEmail, name: t.customerName || null,
         amount: t.paidAmount ?? t.amount, currency: 'KES', receiptNumber: t.receiptNumber,
         lineItems: [{ description: t.accountRef || 'Payment', amount: t.paidAmount ?? t.amount }],
-        paymentMethod: 'M-Pesa', markPath: t.path,
+        paymentMethod: 'M-Pesa', mark: { table: 'transactions', id: t.id },
       },
     }));
 

@@ -4,8 +4,7 @@ const { verifyFirebaseToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { saveMpesaCredentials, CredentialsError } = require('../services/businessCredentials');
 const { audit, actorFrom } = require('../services/audit');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { normalizeRule, RECOMMENDED_RULES } = require('../services/reminders');
 const { MONTHLY_CAP, provider } = require('../services/sms');
 const { nairobiYmd } = require('../lib/dates');
@@ -34,16 +33,16 @@ router.get('/reminders', queryRateLimit, verifyFirebaseToken, async (req, res) =
   try {
     const month = nairobiYmd().slice(0, 7);
     const [biz, usage] = await Promise.all([
-      db.collection('users').doc(req.user.uid).get(),
-      db.collection('sms_usage').doc(`${req.user.uid}_${month}`).get(),
+      db.one('select reminders from businesses where id = $1', [req.user.uid]),
+      db.one('select count from sms_usage where business_id = $1 and month = $2', [req.user.uid, month]),
     ]);
     return res.json({
       success: true,
-      rules: (biz.data()?.reminders || [])
+      rules: (biz?.reminders || [])
         .map((r) => { const n = normalizeRule({ ...r, enabled: true }); return n && { ...n, enabled: !!r.enabled }; })
         .filter(Boolean),
       recommended: RECOMMENDED_RULES,
-      sms: { used: usage.exists ? usage.data().count || 0 : 0, cap: MONTHLY_CAP(), live: provider() !== 'log' },
+      sms: { used: usage?.count || 0, cap: MONTHLY_CAP(), live: provider() !== 'log' },
     });
   } catch (e) {
     console.error(`[Route GET /business/reminders] ${e.message}`);
@@ -67,7 +66,7 @@ router.put('/reminders', queryRateLimit, verifyFirebaseToken, async (req, res) =
     rules.push({ ...n, id, enabled: r.enabled !== false, name: n.name || `Reminder ${i + 1}` });
   }
   try {
-    await db.collection('users').doc(req.user.uid).update({ reminders: rules, updatedAt: FieldValue.serverTimestamp() });
+    await db.update('businesses', { id: req.user.uid }, { reminders: db.json(rules) }, { returning: null });
     await audit(req.user.uid, 'settings.reminders_updated', { actor: actorFrom(req), req, meta: { count: rules.length, sms: rules.some((r) => r.enabled && r.channels.sms) } });
     return res.json({ success: true, rules });
   } catch (e) {

@@ -1,6 +1,5 @@
 const Stripe = require('stripe');
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 
 function getStripe() {
   if (!process.env.STRIPE_SECRET_KEY) {
@@ -21,11 +20,10 @@ async function createConnectedAccount(businessId, email) {
     },
   });
 
-  await db.collection('users').doc(businessId).update({
+  await db.update('businesses', { id: businessId }, {
     stripeAccountId: account.id,
     stripeOnboardingComplete: false,
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+  }, { returning: null });
 
   console.log(`[Stripe] Connected account created: ${account.id} for business ${businessId}`);
   return account;

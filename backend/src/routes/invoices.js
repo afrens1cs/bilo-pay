@@ -2,10 +2,9 @@ const express = require('express');
 const { audit, actorFrom } = require('../services/audit');
 const { integrationOrFirebaseAuth } = require('../middleware/integrationAuth');
 const { body, validationResult } = require('express-validator');
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 const { createInvoice, updateInvoice, deleteInvoice, getInvoice, paymentRules } = require('../services/invoices');
-const { issueCreditNote, applyFamilyCredit } = require('../services/adjustments');
+const { issueCreditNote, applyFamilyCredit, loadAdjustments } = require('../services/adjustments');
 const { sendInvoiceEmail, sendCreditNoteEmail } = require('../services/email');
 const { generateInvoicePdf } = require('../services/pdf');
 const { getBusinessCredentials } = require('../services/daraja');
@@ -435,9 +434,8 @@ router.post(
       });
       const creditApplied = await applyFamilyCredit(created.id);
       const invoice = creditApplied ? await getInvoice(created.id) : created;
-      await db.collection('invoices').doc(original.id).update({
-        debitNotes: FieldValue.arrayUnion({ id: invoice.id, number: invoice.invoiceNumber, amount: total }),
-      });
+      // The link back is the new invoice's related_invoice_id (set by createInvoice);
+      // loadAdjustments() lists it as one of the original's debitNotes.
       audit(original.businessId, 'invoice.debit_note', { actor: actorFrom(req), req, target: { invoiceId: original.id, newInvoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber }, meta: { amount: total } });
       console.log(`[Invoice] Debit note ${invoice.invoiceNumber} on ${original.invoiceNumber}: KES ${total}${req.body.reason ? ` — ${req.body.reason}` : ''}`);
 
@@ -646,28 +644,25 @@ router.get('/:invoiceId', queryRateLimit, async (req, res) => {
 router.get('/', verifyFirebaseToken, async (req, res) => {
   const businessId = req.user.uid;
   try {
-    const snap = await db.collection('invoices')
-      .where('businessId', '==', businessId)
-      .orderBy('createdAt', 'desc')
-      .limit(50)
-      .get();
+    const rows = await loadAdjustments(await db.query(
+      'select * from invoices where business_id = $1 order by created_at desc limit 50', [businessId]));
 
-    const invoices = snap.docs.map((d) => ({
-      id:            d.id,
-      invoiceNumber: d.data().invoiceNumber,
-      parentName:    d.data().parentName,
-      parentEmail:   d.data().parentEmail,
-      amountDue:     d.data().amountDue,
-      amountPaid:    d.data().amountPaid,
-      status:        d.data().status,
-      createdAt:     d.data().createdAt,
-      dueDate:       d.data().dueDate,
-      creditedAmount:       d.data().creditedAmount || 0,
-      creditApplied:        d.data().creditApplied || 0,
-      creditNotes:          d.data().creditNotes || [],
-      debitNotes:           d.data().debitNotes || [],
-      relatedInvoiceNumber: d.data().relatedInvoiceNumber || null,
-      invoiceType:          d.data().invoiceType || null,
+    const invoices = rows.map((i) => ({
+      id:            i.id,
+      invoiceNumber: i.invoiceNumber,
+      parentName:    i.parentName,
+      parentEmail:   i.parentEmail,
+      amountDue:     i.amountDue,
+      amountPaid:    i.amountPaid,
+      status:        i.status,
+      createdAt:     i.createdAt,
+      dueDate:       i.dueDate,
+      creditedAmount:       i.creditedAmount || 0,
+      creditApplied:        i.creditApplied || 0,
+      creditNotes:          i.creditNotes,
+      debitNotes:           i.debitNotes,
+      relatedInvoiceNumber: i.relatedInvoiceNumber || null,
+      invoiceType:          i.invoiceType || null,
     }));
 
     return res.json({ success: true, invoices });

@@ -5,9 +5,9 @@
 //   POST /api/sms/optout?key=…  Africa's Talking opt-out notification
 const express = require('express');
 const crypto = require('crypto');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { queryRateLimit } = require('../middleware/rateLimiter');
-const { readToken, setOptOut, smsOptOutRef } = require('../services/optOut');
+const { readToken, setOptOut, recordSmsOptOut } = require('../services/optOut');
 const { payUrl } = require('../services/reminders');
 const { audit } = require('../services/audit');
 const { normalizeKePhone, maskPhone } = require('../lib/phone');
@@ -36,9 +36,8 @@ router.get('/i/:invoiceId', queryRateLimit, async (req, res) => {
   const id = req.params.invoiceId;
   if (!/^[A-Za-z0-9_-]{5,64}$/.test(id)) return res.status(404).send(page('Link not found', '<h1>Link not found</h1><p>Check the link in your message.</p>'));
   try {
-    const snap = await db.collection('invoices').doc(id).get();
-    if (!snap.exists) return res.status(404).send(page('Link not found', '<h1>Invoice not found</h1><p>This invoice may have been withdrawn. Contact the business that sent it.</p>'));
-    const inv = { id: snap.id, ...snap.data() };
+    const inv = await db.one('select * from invoices where id = $1', [id]);
+    if (!inv) return res.status(404).send(page('Link not found', '<h1>Invoice not found</h1><p>This invoice may have been withdrawn. Contact the business that sent it.</p>'));
     res.setHeader('Cache-Control', 'no-store');
     return res.redirect(302, payUrl(inv.businessId, inv));
   } catch (e) {
@@ -48,8 +47,8 @@ router.get('/i/:invoiceId', queryRateLimit, async (req, res) => {
 });
 
 async function bizName(businessId) {
-  const b = await db.collection('users').doc(businessId).get();
-  return b.exists ? b.data().name || 'this business' : 'this business';
+  const b = await db.one('select name from businesses where id = $1', [businessId]);
+  return b?.name || 'this business';
 }
 
 router.get('/api/unsubscribe', queryRateLimit, async (req, res) => {
@@ -85,7 +84,7 @@ router.post('/api/sms/optout', express.urlencoded({ extended: false, limit: '4kb
   if (!want || got.length !== want.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want))) return res.sendStatus(401);
   const phone = normalizeKePhone(req.body?.phoneNumber);
   if (!phone) return res.sendStatus(200);
-  await smsOptOutRef(phone).set({ at: new Date(), source: 'africastalking', senderId: String(req.body?.senderId || '').slice(0, 20) }, { merge: true });
+  await recordSmsOptOut(phone, { source: 'africastalking', senderId: String(req.body?.senderId || '').slice(0, 20) || null });
   console.log(`[SMS] Opt-out recorded for ${maskPhone(phone)}`);
   return res.sendStatus(200);
 });

@@ -81,7 +81,7 @@ async function processPayment(merchantRef, trackingId) {
         currency:      invoice.currency || 'KES',
         receiptNumber,
         paymentMethod: 'Card/Bank Transfer (Pesapal)',
-        markPath:      `invoices/${invoiceId}/payments/${receiptDocId(`pesapal_${trackingId}`)}`,
+        mark:          { table: 'invoice_payments', invoiceId, id: receiptDocId(`pesapal_${trackingId}`) },
       });
     }
   }

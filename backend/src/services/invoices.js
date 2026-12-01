@@ -1,26 +1,17 @@
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 const webhookOutbox = require('./webhookOutbox');
 const { applyPayment, paymentRules, checkPaymentAmount, receiptDocId } = require('../lib/money');
-const { customerIdFor, touchCustomer } = require('./customers');
+const { customerIdFor, ensureCustomer, touchCustomer } = require('./customers');
 
-async function generateInvoiceNumber(businessId) {
-  const counterRef = db.collection('invoice_counters').doc(businessId);
-  const num = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(counterRef);
-    const next = (snap.exists ? snap.data().count : 0) + 1;
-    tx.set(counterRef, { count: next }, { merge: true });
-    return next;
-  });
-  const year = new Date().getFullYear();
-  return `BH-${year}-${String(num).padStart(4, '0')}`;
+// Next BH-YYYY-NNNN for a business. Takes the counter inside the caller's
+// transaction, so a failed insert doesn't burn a number.
+async function generateInvoiceNumber(c, businessId) {
+  const { n } = await c.one("select next_counter($1, 'invoice') as n", [businessId]);
+  return `BH-${new Date().getFullYear()}-${String(n).padStart(4, '0')}`;
 }
 
 async function createInvoice({ businessId, payload }) {
-  const invoiceNumber = await generateInvoiceNumber(businessId);
-
   const invoice = {
-    invoiceNumber,
     businessId,
     status: 'sent',
 
@@ -57,21 +48,27 @@ async function createInvoice({ businessId, payload }) {
     invoiceType: payload.invoiceType || 'term_fee',
     ...(payload.relatedInvoiceId ? { relatedInvoiceId: payload.relatedInvoiceId, relatedInvoiceNumber: payload.relatedInvoiceNumber || null } : {}),
 
-    // Timestamps
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
     paidAt:    null,
   };
 
   invoice.customerId = customerIdFor(businessId, invoice);
 
   // `docId` lets callers that must be idempotent (CSV import, recurring runs)
-  // pick the id; create() then fails instead of writing a second copy.
-  const ref = payload.docId ? db.collection('invoices').doc(payload.docId) : db.collection('invoices').doc();
-  await ref.create(invoice);
-  console.log(`[Invoice] Created ${invoiceNumber} — ${businessId}`);
-  touchCustomer({ businessId, customerId: invoice.customerId });
-  return { id: ref.id, ...invoice };
+  // pick the id; the insert then fails (unique violation) instead of writing a second copy.
+  const row = await db.tx(async (c) => {
+    await ensureCustomer(c, businessId, invoice.customerId, invoice);
+    const invoiceNumber = await generateInvoiceNumber(c, businessId);
+    return c.insert('invoices', {
+      ...(payload.docId ? { id: payload.docId } : {}),
+      ...invoice,
+      invoiceNumber,
+      students: db.json(invoice.students),
+      lineItems: db.json(invoice.lineItems),
+    });
+  });
+  console.log(`[Invoice] Created ${row.invoiceNumber} — ${businessId}`);
+  touchCustomer(row);
+  return row;
 }
 
 // Records one payment against an invoice. Idempotent: each receipt number is
@@ -88,44 +85,43 @@ async function createInvoice({ businessId, payload }) {
 // `receiptNumber` may be null (STK confirmed by status query; the receipt
 // number arrives later with the callback and is backfilled).
 async function markInvoicePaid({ invoiceId, amountPaid, receiptNumber, method = null, ledgerKey = null, altKeys = [] }) {
-  const ref    = db.collection('invoices').doc(invoiceId);
-  const payRef = ref.collection('payments').doc(receiptDocId(ledgerKey || receiptNumber));
-  const altRefs = altKeys.filter(Boolean).map((k) => ref.collection('payments').doc(receiptDocId(k))).filter((r) => r.id !== payRef.id);
+  const ledgerId = receiptDocId(ledgerKey || receiptNumber);
+  const altIds = altKeys.filter(Boolean).map(receiptDocId).filter((k) => k !== ledgerId);
   const amount = Number(amountPaid);
 
-  const result = await db.runTransaction(async (tx) => {
-    const [snap, paySnap, ...altSnaps] = await Promise.all([tx.get(ref), tx.get(payRef), ...altRefs.map((r) => tx.get(r))]);
-    if (!snap.exists) throw new Error(`Invoice ${invoiceId} not found`);
-    const data = snap.data();
+  const result = await db.tx(async (c) => {
+    // Row lock: concurrent payments on one invoice apply one after the other.
+    const data = await c.one('select * from invoices where id = $1 for update', [invoiceId]);
+    if (!data) throw new Error(`Invoice ${invoiceId} not found`);
 
-    if (paySnap.exists) return { duplicate: true, data, ledgerId: payRef.id };
-    const alt = altSnaps.find((a) => a.exists);
-    if (alt) return { duplicate: true, data, ledgerId: alt.id };
+    const seen = await c.one('select id from invoice_payments where invoice_id = $1 and id = any($2) limit 1',
+      [invoiceId, [ledgerId, ...altIds]]);
+    if (seen) return { duplicate: true, data, ledgerId: seen.id };
 
     const next = applyPayment(data, amount);
-    tx.update(ref, {
+    await c.update('invoices', { id: invoiceId }, {
       amountPaid:    next.amountPaid,
       status:        next.status,
       ...(receiptNumber ? { receiptNumber } : {}),
-      paidAt:        next.fullyPaid ? FieldValue.serverTimestamp() : null,
-      lastPaymentAt: FieldValue.serverTimestamp(),
-      updatedAt:     FieldValue.serverTimestamp(),
-    });
-    tx.create(payRef, {
+      paidAt:        next.fullyPaid ? db.NOW : null,
+      lastPaymentAt: db.NOW,
+    }, { returning: null });
+    await c.insert('invoice_payments', {
+      invoiceId,
+      id: ledgerId,
       receiptNumber,
       amount,
       method,
       amountPaidAfter: next.amountPaid,
       statusAfter:     next.status,
-      createdAt:       FieldValue.serverTimestamp(),
-    });
+    }, { returning: null });
 
     // Payment notification for the school's system, committed atomically with
     // the payment so it can't be lost (delivered + retried by webhookOutbox).
     let outboxId = null;
     if (data.acuemevoRef) {
-      outboxId = webhookOutbox.outboxId(invoiceId, payRef.id);
-      tx.set(webhookOutbox.outboxRef(outboxId), webhookOutbox.newEntry({
+      outboxId = webhookOutbox.outboxId(invoiceId, ledgerId);
+      await webhookOutbox.enqueue(c, outboxId, {
         businessId: data.businessId,
         event: next.fullyPaid ? 'invoice.paid' : 'invoice.partial',
         payload: {
@@ -144,15 +140,15 @@ async function markInvoicePaid({ invoiceId, amountPaid, receiptNumber, method = 
           parentEmail:     data.parentEmail || null,
           paidAt:          new Date().toISOString(),
         },
-      }));
+      });
     }
-    return { duplicate: false, data, next, outboxId, ledgerId: payRef.id };
+    return { duplicate: false, data, next, outboxId, ledgerId };
   });
 
-  const { data, ledgerId } = result;
+  const { data } = result;
   if (result.duplicate) {
-    console.warn(`[Invoice] Duplicate payment ignored: ${ledgerId} already recorded on ${data.invoiceNumber}`);
-    return { id: invoiceId, ...data, duplicate: true, ledgerId };
+    console.warn(`[Invoice] Duplicate payment ignored: ${result.ledgerId} already recorded on ${data.invoiceNumber}`);
+    return { ...data, duplicate: true, ledgerId: result.ledgerId };
   }
 
   const { next } = result;
@@ -161,13 +157,11 @@ async function markInvoicePaid({ invoiceId, amountPaid, receiptNumber, method = 
   if (result.outboxId) webhookOutbox.kick(result.outboxId);
   touchCustomer(data);
 
-  return { id: invoiceId, ...data, amountPaid: next.amountPaid, status: next.status, receiptNumber: receiptNumber || data.receiptNumber || null, duplicate: false, ledgerId };
+  return { ...data, amountPaid: next.amountPaid, status: next.status, receiptNumber: receiptNumber || data.receiptNumber || null, duplicate: false, ledgerId: result.ledgerId };
 }
 
 async function getInvoice(invoiceId) {
-  const snap = await db.collection('invoices').doc(invoiceId).get();
-  if (!snap.exists) return null;
-  return { id: snap.id, ...snap.data() };
+  return db.one('select * from invoices where id = $1', [invoiceId]);
 }
 
 async function updateInvoice(invoiceId, fields) {
@@ -186,27 +180,26 @@ async function updateInvoice(invoiceId, fields) {
     updates.totalAmount = total;
     updates.amountDue   = Math.max(0, total - discount - credits);
   }
+  if (updates.lineItems) updates.lineItems = db.json(updates.lineItems);
+  if (updates.students) updates.students = db.json(updates.students);
 
-  updates.updatedAt = FieldValue.serverTimestamp();
-  const ref = db.collection('invoices').doc(invoiceId);
-  // A changed email/phone can move the invoice to another customer.
-  if ('parentEmail' in updates || 'parentPhone' in updates) {
-    const before = (await ref.get()).data() || {};
-    const after = { ...before, ...updates };
-    updates.customerId = customerIdFor(before.businessId, after);
-    await ref.update(updates);
-    touchCustomer({ businessId: before.businessId, customerId: updates.customerId });
-    if (before.customerId && before.customerId !== updates.customerId) touchCustomer(before);
-    return { id: invoiceId, ...updates };
-  }
-  await ref.update(updates);
-  return { id: invoiceId, ...updates };
+  const { before, after } = await db.tx(async (c) => {
+    const b = await c.one('select * from invoices where id = $1 for update', [invoiceId]);
+    if (!b) throw new Error(`Invoice ${invoiceId} not found`);
+    // A changed email/phone can move the invoice to another customer.
+    if ('parentEmail' in updates || 'parentPhone' in updates) {
+      updates.customerId = customerIdFor(b.businessId, { ...b, ...fields });
+      await ensureCustomer(c, b.businessId, updates.customerId, { ...b, ...fields });
+    }
+    return { before: b, after: await c.update('invoices', { id: invoiceId }, updates) };
+  });
+  touchCustomer(after);
+  if (before.customerId && before.customerId !== after.customerId) touchCustomer(before);
+  return after;
 }
 
 async function deleteInvoice(invoiceId) {
-  const ref = db.collection('invoices').doc(invoiceId);
-  const before = (await ref.get()).data();
-  await ref.delete();
+  const before = await db.one('delete from invoices where id = $1 returning *', [invoiceId]);
   if (before) touchCustomer(before);
 }
 
