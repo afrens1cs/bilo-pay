@@ -20,7 +20,7 @@ const db = require('../config/db');
 const { config } = require('../config/daraja');
 const { verifySafaricomCallback, getClientIP } = require('../middleware/mpesaSecurity');
 const { checkStkLimit } = require('../services/stkRateLimit');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { initiateRateLimit, queryRateLimit } = require('../middleware/rateLimiter');
 const { saveMpesaCredentials, CredentialsError } = require('../services/businessCredentials');
 const { actorFrom, auditEvent } = require('../services/audit');
@@ -253,7 +253,7 @@ router.post(
 // GET /api/mpesa/transaction/:checkoutRequestId — authenticated
 router.get(
   '/transaction/:checkoutRequestId',
-  verifyFirebaseToken,
+  verifyUserToken,
   [param('checkoutRequestId').isString().notEmpty()],
   async (req, res) => {
     const err = validationErrors(req, res);
@@ -295,7 +295,7 @@ function requireSelf(req, res, next) {
 // Kept for API clients; the dashboard uses PUT /api/business/mpesa.
 router.post(
   '/register-business',
-  verifyFirebaseToken,
+  verifyUserToken,
   [
     body('businessId').isString().notEmpty().withMessage('businessId is required'),
     body('shortcode').isString().notEmpty().withMessage('shortcode is required'),
@@ -343,7 +343,7 @@ router.post(
 // POST /api/mpesa/register-c2b — authenticated, own business only
 router.post(
   '/register-c2b',
-  verifyFirebaseToken,
+  verifyUserToken,
   [body('businessId').isString().notEmpty().withMessage('businessId is required')],
   requireSelf,
   async (req, res) => {

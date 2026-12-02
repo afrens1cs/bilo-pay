@@ -1,6 +1,6 @@
 // Business settings that must go through the backend (encrypted or audited).
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { saveMpesaCredentials, CredentialsError } = require('../services/businessCredentials');
 const { audit, actorFrom } = require('../services/audit');
@@ -14,7 +14,7 @@ const router = express.Router();
 // PUT /api/business/mpesa  { shortcode, passkey?, accountType, accountNumber? }
 // Saves the signed-in business's own Daraja credentials. Leave passkey out
 // (or blank) to keep the stored one. The passkey is never returned.
-router.put('/mpesa', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.put('/mpesa', queryRateLimit, verifyUserToken, async (req, res) => {
   const { shortcode, passkey, accountType, accountNumber, storeNumber } = req.body || {};
   try {
     const saved = await saveMpesaCredentials(req.user.uid,
@@ -29,7 +29,7 @@ router.put('/mpesa', queryRateLimit, verifyFirebaseToken, async (req, res) => {
 });
 
 // GET /api/business/reminders — rules, the recommended set, and SMS usage.
-router.get('/reminders', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.get('/reminders', queryRateLimit, verifyUserToken, async (req, res) => {
   try {
     const month = nairobiYmd().slice(0, 7);
     const [biz, usage] = await Promise.all([
@@ -51,7 +51,7 @@ router.get('/reminders', queryRateLimit, verifyFirebaseToken, async (req, res) =
 });
 
 // PUT /api/business/reminders  { rules: [{ id?, name, enabled, when, days, channels }] }
-router.put('/reminders', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.put('/reminders', queryRateLimit, verifyUserToken, async (req, res) => {
   const input = req.body?.rules;
   if (!Array.isArray(input) || input.length > 10) {
     return res.status(400).json({ success: false, error: 'Send up to 10 reminder rules' });

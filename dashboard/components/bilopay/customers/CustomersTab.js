@@ -1,12 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { collection, onSnapshot, limit, query } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { watchCustomers } from '@/lib/data';
+import { ms as millis } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
 import { AlertIcon, CheckIcon, PendingIcon, BanIcon, UsersIcon, XIcon } from '../Icons';
 import { kes, maskPhone, fmtDate } from '../format';
 
-const millis = (v) => (v?.toMillis ? v.toMillis() : v ? new Date(v).getTime() : 0);
 const SORTS = [
   { id: 'outstanding', label: 'Most owed', fn: (a, b) => (b.outstanding || 0) - (a.outstanding || 0) },
   { id: 'recent', label: 'Recently paid', fn: (a, b) => millis(b.lastPaymentAt) - millis(a.lastPaymentAt) },
@@ -30,8 +29,8 @@ export default function CustomersTab({ user, showToast }) {
 
   useEffect(() => {
     if (!user) return undefined;
-    return onSnapshot(query(collection(db, 'users', user.uid, 'customers'), limit(1000)),
-      (snap) => { setRows(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); setError(null); },
+    return watchCustomers(user.uid,
+      (list) => { setRows(list); setError(null); },
       () => setError('Couldn’t load customers'));
   }, [user]);
 

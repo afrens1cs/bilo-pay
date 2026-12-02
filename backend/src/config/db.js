@@ -1,4 +1,4 @@
-// Postgres (Supabase) data layer. Replaces config/firebase.js for data access.
+// Postgres (Supabase) data layer. (Replaced Firestore.)
 //
 // The backend connects with DATABASE_URL as a privileged role, so RLS does not
 // apply here (it only governs the dashboard). Rows come back camelCased

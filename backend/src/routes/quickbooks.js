@@ -1,6 +1,6 @@
 const express = require('express');
 const { buildAuthUrl, exchangeCodeForTokens, storeTokens } = require('../services/quickbooks');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -10,7 +10,7 @@ function getRedirectUri(req) {
 }
 
 // GET /api/quickbooks/connect?businessId=xxx
-router.get('/connect', verifyFirebaseToken, (req, res) => {
+router.get('/connect', verifyUserToken, (req, res) => {
   const businessId = req.query.businessId || req.user.uid;
   const redirectUri = getRedirectUri(req);
   const authUrl = buildAuthUrl(redirectUri, businessId);
@@ -58,7 +58,7 @@ router.get('/callback', async (req, res) => {
 });
 
 // GET /api/quickbooks/auth-url — return the Intuit OAuth URL as JSON so the browser can redirect
-router.get('/auth-url', verifyFirebaseToken, (req, res) => {
+router.get('/auth-url', verifyUserToken, (req, res) => {
   const businessId = req.user.uid;
   const redirectUri = getRedirectUri(req);
   const authUrl = buildAuthUrl(redirectUri, businessId);
@@ -66,7 +66,7 @@ router.get('/auth-url', verifyFirebaseToken, (req, res) => {
 });
 
 // GET /api/quickbooks/status — check if QB is connected for a business
-router.get('/status', verifyFirebaseToken, async (req, res) => {
+router.get('/status', verifyUserToken, async (req, res) => {
   const db = require('../config/db');
   const row = await db.one('select environment from quickbooks_tokens where business_id = $1', [req.user.uid]);
   return res.json({ connected: !!row, environment: row ? row.environment : null });

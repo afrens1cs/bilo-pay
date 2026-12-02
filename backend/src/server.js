@@ -3,8 +3,11 @@ require('dotenv').config();
 // Sentry must load before express so it can instrument it
 const { Sentry, enabled: sentryEnabled, reportError } = require('./instrument');
 
-// Firebase Admin (sign-in token checks only; data is in Postgres, config/db.js)
-require('./config/firebase');
+// Dashboard sign-in tokens are verified against this Supabase project.
+if (!process.env.SUPABASE_URL) {
+  console.error('[Server] FATAL: SUPABASE_URL is not set');
+  process.exit(1);
+}
 
 const { validate } = require('./config/daraja');
 validate();

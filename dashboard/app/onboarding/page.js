@@ -1,9 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, db } from '@/lib/firebase';
+import { onAuthChange, updateBusiness } from '@/lib/supabase';
 import { saveMpesaSettings } from '@/lib/api';
 import AuthShell, { Optional } from '@/components/bilopay/AuthShell';
 import AuthCard, { AuthHeading } from '@/components/bilopay/auth/AuthCard';
@@ -46,12 +44,13 @@ export default function OnboardingPage() {
   });
 
   useEffect(() => {
-    return onAuthStateChanged(auth, (u) => {
-      if (!u) { router.replace('/login'); return; }
+    return onAuthChange((session) => {
+      if (!session) { router.replace('/login'); return; }
+      const { user: u, biz } = session;
       setUser(u);
       setForm((f) => ({
         ...f,
-        businessName: u.displayName || '',
+        businessName: biz?.name || u.displayName || '',
         email: u.email || '',
       }));
     });
@@ -99,7 +98,7 @@ export default function OnboardingPage() {
         accountNumber: form.accountNumber.trim() || null,
         storeNumber:   form.storeNumber.trim() || null,
       });
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateBusiness(user.uid, {
         name:          form.businessName.trim(),
         address:       form.address.trim() || null,
         phone:         form.phone.trim() || null,
@@ -108,7 +107,6 @@ export default function OnboardingPage() {
         kraPin:        form.kraPin.trim() || null,
         ghlLocationId: form.ghlLocationId.trim() || null,
         isActive:      true,
-        updatedAt:     serverTimestamp(),
       });
 
       setStep(2);

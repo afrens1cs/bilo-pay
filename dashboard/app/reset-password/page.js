@@ -2,8 +2,7 @@
 import { Suspense, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { supabase } from '@/lib/supabase';
 import AuthShell from '@/components/bilopay/AuthShell';
 import AuthCard, { AuthHeading } from '@/components/bilopay/auth/AuthCard';
 import TextField from '@/components/bilopay/auth/TextField';
@@ -12,9 +11,6 @@ import { emailError, NETWORK_MESSAGE, RATE_LIMIT_MESSAGE } from '@/components/bi
 import { ArrowRightIcon, CheckIcon, MailIcon } from '@/components/bilopay/Icons';
 
 const PHOTO = { src: '/Bilopay.png', position: '55% center', alt: 'A market vendor with a BiloPay Scan to Pay sign while a customer sees Payment Successful on their phone' };
-
-// Errors that mean "the continue URL isn't allowed", not "the email failed".
-const CONTINUE_URL_ERRORS = ['auth/unauthorized-continue-uri', 'auth/invalid-continue-uri', 'auth/missing-continue-uri'];
 
 export default function ResetPasswordPage() {
   return (
@@ -54,20 +50,18 @@ function ResetForm({ initialEmail }) {
     setError('');
     setLoading(true);
     try {
-      try {
-        // Offer a "Continue" link back to sign-in after the reset (needs the domain
-        // to be authorised in Firebase); fall back to the plain email if it isn't.
-        await sendPasswordResetEmail(auth, address, { url: `${window.location.origin}/login` });
-      } catch (err) {
-        if (!CONTINUE_URL_ERRORS.includes(err.code)) throw err;
-        await sendPasswordResetEmail(auth, address);
-      }
+      // The link opens /reset-password/update signed in, to choose the new password.
+      // (That URL must be in Supabase → Auth → URL Configuration → Redirect URLs.)
+      // Supabase answers the same whether or not the account exists.
+      const { error: authError } = await supabase().auth.resetPasswordForEmail(address, {
+        redirectTo: `${window.location.origin}/reset-password/update`,
+      });
+      if (authError) throw authError;
       setSentTo(address);
     } catch (err) {
-      if (err.code === 'auth/user-not-found') setSentTo(address);          // don't reveal whether it exists
-      else if (err.code === 'auth/invalid-email') { setFieldError(emailError('x')); emailRef.current?.focus(); }
-      else if (err.code === 'auth/too-many-requests') setError(RATE_LIMIT_MESSAGE);
-      else if (err.code === 'auth/network-request-failed') setError(NETWORK_MESSAGE);
+      if (err.code === 'email_address_invalid' || err.code === 'validation_failed') { setFieldError(emailError('x')); emailRef.current?.focus(); }
+      else if (err.status === 429 || err.code === 'over_email_send_rate_limit' || err.code === 'over_request_rate_limit') setError(RATE_LIMIT_MESSAGE);
+      else if (err.name === 'AuthRetryableFetchError' || err instanceof TypeError) setError(NETWORK_MESSAGE);
       else setError('We couldn’t send the reset email. Try again in a moment.');
     } finally {
       setLoading(false);

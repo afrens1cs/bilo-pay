@@ -27,7 +27,8 @@
     "email:test": "npm run build:emails --silent && node scripts/send-test-emails.js",
     "rotate-keys": "node scripts/rotate-keys.js",
     "reconcile:stk": "node src/scripts/reconcileStk.js",
-    "import:firestore": "node scripts/firestore-to-supabase.js"
+    "import:firestore": "node scripts/firestore-to-supabase.js",
+    "import:auth": "node scripts/firebase-auth-to-supabase.js"
   },
   "engines": {
     "node": "20.x"
@@ -46,6 +47,7 @@
     "express-rate-limit": "^8.5.1",
     "express-validator": "^7.3.2",
     "firebase-admin": "^13.8.0",
+    "jose": "^5.10.0",
     "node-cache": "^5.1.2",
     "node-cron": "^4.2.1",
     "pdfkit": "^0.18.0",

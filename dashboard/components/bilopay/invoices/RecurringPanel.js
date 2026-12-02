@@ -1,7 +1,6 @@
 'use client';
 import { useEffect, useId, useState } from 'react';
-import { collection, onSnapshot, limit, query } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { watchRecurring } from '@/lib/data';
 import { apiFetch } from '@/lib/api';
 import Modal, { ui, Spinner } from '../Modal';
 import { FormAlert } from '../auth/FormBits';
@@ -34,8 +33,9 @@ export default function RecurringPanel({ user, showToast, startOpen = false, ope
 
   useEffect(() => {
     if (!user) return undefined;
-    return onSnapshot(query(collection(db, 'users', user.uid, 'recurring'), limit(200)),
-      (snap) => { setItems(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(a.nextRunDate).localeCompare(String(b.nextRunDate)))); setError(null); },
+    return watchRecurring(user.uid,
+      () => apiFetch(user, '/api/recurring').then((d) => d.schedules || []),
+      (list) => { setItems([...list].sort((a, b) => String(a.nextRunDate).localeCompare(String(b.nextRunDate)))); setError(null); },
       () => setError('Couldn’t load your recurring invoices'));
   }, [user]);
 

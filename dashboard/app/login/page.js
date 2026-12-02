@@ -2,8 +2,7 @@
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { signInWithEmailAndPassword, setPersistence, browserLocalPersistence, browserSessionPersistence } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { supabase, setRememberMe } from '@/lib/supabase';
 import AuthShell from '@/components/bilopay/AuthShell';
 import AuthCard, { AuthHeading } from '@/components/bilopay/auth/AuthCard';
 import ModeSwitch from '@/components/bilopay/auth/ModeSwitch';
@@ -53,13 +52,14 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      // "Keep me signed in": local = survives browser restarts (Firebase's default);
-      // session = cleared when the tab/window closes.
-      await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
-      await signInWithEmailAndPassword(auth, values.email.trim(), values.password);
+      // "Keep me signed in": local = survives browser restarts;
+      // session = cleared when the tab/window closes. Set before signing in.
+      setRememberMe(remember);
+      const { error: authError } = await supabase().auth.signInWithPassword({ email: values.email.trim(), password: values.password });
+      if (authError) throw authError;
       router.push('/dashboard');                           // keep the spinner until the redirect lands
     } catch (err) {
-      setError(friendlyError(err.code));
+      setError(friendlyError(err));
       setLoading(false);
     }
   }
@@ -105,8 +105,9 @@ export default function LoginPage() {
 }
 
 // Never reveal whether an account exists: every credential failure gets the same message.
-function friendlyError(code) {
-  if (code === 'auth/network-request-failed') return NETWORK_MESSAGE;
-  if (code === 'auth/too-many-requests') return RATE_LIMIT_MESSAGE;
+function friendlyError(err) {
+  if (err?.status === 429 || err?.code === 'over_request_rate_limit') return RATE_LIMIT_MESSAGE;
+  if (err?.code === 'email_not_confirmed') return 'Confirm your email first: open the link we sent you, then sign in.';
+  if (err?.name === 'AuthRetryableFetchError' || err instanceof TypeError) return NETWORK_MESSAGE;
   return 'That email or password didn’t match. Try again.';
 }

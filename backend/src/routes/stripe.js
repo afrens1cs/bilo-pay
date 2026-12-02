@@ -12,7 +12,7 @@ const { getBusinessCredentials } = require('../services/daraja');
 const db = require('../config/db');
 const { auditEvent } = require('../services/audit');
 const { maskPhone } = require('../lib/phone');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -27,7 +27,7 @@ function validationErrors(req, res) {
 // POST /api/stripe/connect — create Stripe Express account + return onboarding URL
 router.post(
   '/connect',
-  verifyFirebaseToken,
+  verifyUserToken,
   [
     body('businessId').isString().notEmpty().withMessage('businessId is required'),
     body('email').isEmail().withMessage('Valid email is required'),

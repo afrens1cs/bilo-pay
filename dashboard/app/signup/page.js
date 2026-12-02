@@ -2,9 +2,7 @@
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
+import { supabase } from '@/lib/supabase';
 import AuthShell from '@/components/bilopay/AuthShell';
 import AuthCard, { AuthHeading } from '@/components/bilopay/auth/AuthCard';
 import ModeSwitch from '@/components/bilopay/auth/ModeSwitch';
@@ -12,7 +10,7 @@ import TextField from '@/components/bilopay/auth/TextField';
 import PasswordField from '@/components/bilopay/auth/PasswordField';
 import { FormAlert, SubmitButton } from '@/components/bilopay/auth/FormBits';
 import { emailError, NETWORK_MESSAGE, RATE_LIMIT_MESSAGE } from '@/components/bilopay/auth/validation';
-import { MailIcon, UserIcon } from '@/components/bilopay/Icons';
+import { ArrowRightIcon, CheckIcon, MailIcon, UserIcon } from '@/components/bilopay/Icons';
 
 const MIN_PASSWORD = 8;
 const VALIDATORS = {
@@ -30,6 +28,7 @@ export default function SignupPage() {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError]         = useState(null);
   const [loading, setLoading]     = useState(false);
+  const [confirmTo, setConfirmTo] = useState(null);       // email confirmation sent
   const nameRef     = useRef(null);
   const emailRef    = useRef(null);
   const passwordRef = useRef(null);
@@ -62,23 +61,47 @@ export default function SignupPage() {
     setError(null);
     setLoading(true);
     try {
-      const { user } = await createUserWithEmailAndPassword(auth, email, values.password);
-      await updateProfile(user, { displayName: name });
-      await setDoc(doc(db, 'users', user.uid), {
-        uid: user.uid,
-        displayName: name,
+      // The business row is created by the database when the account is (see
+      // supabase/migrations: on_auth_user_created), named after display_name.
+      const { data, error: authError } = await supabase().auth.signUp({
         email,
-        businessId: null,
-        createdAt: serverTimestamp(),
+        password: values.password,
+        options: { data: { display_name: name }, emailRedirectTo: `${window.location.origin}/onboarding` },
       });
+      if (authError) throw authError;
+      // With email confirmation on, an existing address comes back as a user with no identities.
+      if (data.user && !data.user.identities?.length) throw Object.assign(new Error('exists'), { code: 'user_already_exists' });
+      if (!data.session) { setConfirmTo(email); setLoading(false); return; } // must confirm the email first
       router.push('/onboarding');                          // keep the spinner until the redirect lands
     } catch (err) {
       setLoading(false);
       // Field-specific problems go inline on the field; the rest in the alert box.
-      if (err.code === 'auth/invalid-email') { setErrors((er) => ({ ...er, email: emailError('x') })); focusField('email'); return; }
-      if (err.code === 'auth/weak-password') { setErrors((er) => ({ ...er, password: 'Choose a stronger password: mix letters, numbers and symbols.' })); focusField('password'); return; }
-      setError(friendlyError(err.code));
+      if (err.code === 'email_address_invalid' || err.code === 'validation_failed') { setErrors((er) => ({ ...er, email: emailError('x') })); focusField('email'); return; }
+      if (err.code === 'weak_password') { setErrors((er) => ({ ...er, password: 'Choose a stronger password: mix letters, numbers and symbols.' })); focusField('password'); return; }
+      setError(friendlyError(err));
     }
+  }
+
+  if (confirmTo) {
+    return (
+      <AuthShell card
+        image={{ src: '/Bilopay.png', position: '55% center', alt: 'A market vendor with a BiloPay Scan to Pay sign while a customer sees Payment Successful on their phone' }}>
+        <AuthCard>
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-success-bg text-success-fg">
+            <CheckIcon className="w-7 h-7" />
+          </span>
+          <h1 className="mt-5 font-display font-extrabold text-[clamp(30px,7vw,36px)] leading-[1.05] tracking-[-0.02em] text-ink">Confirm your email</h1>
+          <p role="status" className="mt-3 text-base text-muted">
+            We’ve sent a link to <strong className="text-ink break-words">{confirmTo}</strong>. Open it to finish creating your account
+            and set up your business. It can take a few minutes, so check your spam folder too.
+          </p>
+          <Link href="/login"
+            className="mt-8 w-full h-[58px] rounded-[18px] bg-forest text-lime font-bold text-[17px] inline-flex items-center justify-center gap-2.5 transition-colors hover:bg-forest-2">
+            Back to sign in <ArrowRightIcon className="w-5 h-5" />
+          </Link>
+        </AuthCard>
+      </AuthShell>
+    );
   }
 
   return (
@@ -113,11 +136,11 @@ export default function SignupPage() {
   );
 }
 
-function friendlyError(code) {
-  if (code === 'auth/email-already-in-use') {
+function friendlyError(err) {
+  if (err?.code === 'user_already_exists' || err?.code === 'email_exists') {
     return <>An account with this email already exists. <Link href="/login" className="font-bold underline underline-offset-2">Sign in instead</Link>.</>;
   }
-  if (code === 'auth/network-request-failed') return NETWORK_MESSAGE;
-  if (code === 'auth/too-many-requests') return RATE_LIMIT_MESSAGE;
+  if (err?.status === 429 || err?.code === 'over_request_rate_limit' || err?.code === 'over_email_send_rate_limit') return RATE_LIMIT_MESSAGE;
+  if (err?.name === 'AuthRetryableFetchError' || err instanceof TypeError) return NETWORK_MESSAGE;
   return 'Something went wrong. Try again.';
 }

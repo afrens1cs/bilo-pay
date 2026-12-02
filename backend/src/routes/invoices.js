@@ -1,6 +1,6 @@
 const express = require('express');
 const { audit, actorFrom } = require('../services/audit');
-const { integrationOrFirebaseAuth } = require('../middleware/integrationAuth');
+const { integrationOrUserAuth } = require('../middleware/integrationAuth');
 const { body, validationResult } = require('express-validator');
 const db = require('../config/db');
 const { createInvoice, updateInvoice, deleteInvoice, getInvoice, paymentRules } = require('../services/invoices');
@@ -9,7 +9,7 @@ const { sendInvoiceEmail, sendCreditNoteEmail } = require('../services/email');
 const { generateInvoicePdf } = require('../services/pdf');
 const { getBusinessCredentials } = require('../services/daraja');
 const { syncQB } = require('../services/qbSync');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { validateInvoiceDraft, sendChannels } = require('../lib/invoiceInput');
 const { deliverInvoice } = require('../services/invoiceDelivery');
@@ -37,7 +37,7 @@ function formatKES(amount) {
 
 // ── POST /api/invoices/create ─────────────────────────────────────────────────
 
-// Dashboard callers (Firebase token) send a draft that is validated and totalled
+// Dashboard callers (sign-in token) send a draft that is validated and totalled
 // here: the client's totals are ignored. School systems (API key) keep the
 // original contract (totalAmount/amountDue from the caller, email required).
 const legacyCreateChecks = [
@@ -48,7 +48,7 @@ const legacyCreateChecks = [
   body('lineItems').isArray({ min: 1 }),
 ];
 
-router.post('/create', integrationOrFirebaseAuth, async (req, res) => {
+router.post('/create', integrationOrUserAuth, async (req, res) => {
   const fromDashboard = !!req.user && !req.integration;
   let payload = req.body;
   if (fromDashboard) {
@@ -106,7 +106,7 @@ router.post('/create', integrationOrFirebaseAuth, async (req, res) => {
 // importId: re-sending it (double click, retry) never creates a row twice.
 
 
-router.post('/import/preview', verifyFirebaseToken, async (req, res) => {
+router.post('/import/preview', verifyUserToken, async (req, res) => {
   try {
     const result = csvImport.previewImport(req.body?.csv);
     return res.json({ success: true, ...result });
@@ -117,7 +117,7 @@ router.post('/import/preview', verifyFirebaseToken, async (req, res) => {
   }
 });
 
-router.post('/import/commit', verifyFirebaseToken, async (req, res) => {
+router.post('/import/commit', verifyUserToken, async (req, res) => {
   try {
     const biz = await getBusinessCredentials(req.user.uid);
     if (!biz?.isActive) return res.status(403).json({ success: false, error: 'Your business isn’t active' });
@@ -135,7 +135,7 @@ router.post('/import/commit', verifyFirebaseToken, async (req, res) => {
 
 // ── POST /api/invoices/:invoiceId/remind — "Remind now" (email or SMS) ───────
 
-router.post('/:invoiceId/remind', verifyFirebaseToken, async (req, res) => {
+router.post('/:invoiceId/remind', verifyUserToken, async (req, res) => {
   const channel = req.body?.channel;
   try {
     const r = await remindNow({ businessId: req.user.uid, invoiceId: req.params.invoiceId, channel, actor: actorFrom(req), req });
@@ -147,9 +147,9 @@ router.post('/:invoiceId/remind', verifyFirebaseToken, async (req, res) => {
   }
 });
 
-// ── POST /api/invoices/:invoiceId/resend — resend email (Firebase auth) ────────
+// ── POST /api/invoices/:invoiceId/resend — resend email (signed in) ────────
 
-router.post('/:invoiceId/resend', verifyFirebaseToken, async (req, res) => {
+router.post('/:invoiceId/resend', verifyUserToken, async (req, res) => {
   const { invoiceId } = req.params;
   try {
     const invoice = await getInvoice(invoiceId);
@@ -182,7 +182,7 @@ router.post('/:invoiceId/resend', verifyFirebaseToken, async (req, res) => {
 });
 
 // ── PATCH /api/invoices/:invoiceId — edit invoice fields ─────────────────────
-// Dashboard (Firebase token): owner may edit their invoice.
+// Dashboard (sign-in token): owner may edit their invoice.
 // Acuemevo (webhook secret): must send the invoice's businessId, and may only
 // edit an invoice with no payment yet — e.g. the parent enrolled in another
 // class before paying, so the same invoice is revised instead of issuing a new
@@ -190,7 +190,7 @@ router.post('/:invoiceId/resend', verifyFirebaseToken, async (req, res) => {
 
 router.patch(
   '/:invoiceId',
-  integrationOrFirebaseAuth,
+  integrationOrUserAuth,
   [
     body('parentName').optional().isString().notEmpty(),
     body('parentEmail').optional({ values: 'falsy' }).isEmail(),
@@ -286,9 +286,9 @@ router.patch(
   }
 );
 
-// ── DELETE /api/invoices/:invoiceId — delete invoice (Firebase auth) ──────────
+// ── DELETE /api/invoices/:invoiceId — delete invoice (signed in) ──────────
 
-router.delete('/:invoiceId', verifyFirebaseToken, async (req, res) => {
+router.delete('/:invoiceId', verifyUserToken, async (req, res) => {
   const { invoiceId } = req.params;
   try {
     const invoice = await getInvoice(invoiceId);
@@ -326,7 +326,7 @@ router.delete('/:invoiceId', verifyFirebaseToken, async (req, res) => {
 
 router.post(
   '/:invoiceId/credit-note',
-  integrationOrFirebaseAuth,
+  integrationOrUserAuth,
   [
     body('amount').isFloat({ gt: 0 }),
     body('reason').isString().trim().notEmpty().isLength({ max: 200 }),
@@ -391,7 +391,7 @@ router.post(
 
 router.post(
   '/:invoiceId/debit-note',
-  integrationOrFirebaseAuth,
+  integrationOrUserAuth,
   [
     body('lineItems').isArray({ min: 1 }),
     body('lineItems.*.description').isString().notEmpty(),
@@ -641,7 +641,7 @@ router.get('/:invoiceId', queryRateLimit, async (req, res) => {
 
 // ── GET /api/invoices — authenticated list ────────────────────────────────────
 
-router.get('/', verifyFirebaseToken, async (req, res) => {
+router.get('/', verifyUserToken, async (req, res) => {
   const businessId = req.user.uid;
   try {
     const rows = await loadAdjustments(await db.query(

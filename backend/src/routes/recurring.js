@@ -1,6 +1,6 @@
 // Recurring invoice schedules (dashboard, signed in).
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { createSchedule, updateSchedule, deleteSchedule, listSchedules, RecurringError } = require('../services/recurring');
 const { actorFrom } = require('../services/audit');
@@ -14,21 +14,21 @@ const fail = (res, e, what) => {
   return res.status(500).json({ success: false, error: `Couldn’t ${what}. Try again.` });
 };
 
-router.get('/', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.get('/', queryRateLimit, verifyUserToken, async (req, res) => {
   try {
     const schedules = (await listSchedules(req.user.uid)).slice(0, 200);
     return res.json({ success: true, schedules });
   } catch (e) { return fail(res, e, 'load your schedules'); }
 });
 
-router.post('/', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.post('/', queryRateLimit, verifyUserToken, async (req, res) => {
   try {
     const s = await createSchedule({ businessId: req.user.uid, input: req.body || {}, actor: actorFrom(req), req });
     return res.json({ success: true, id: s.id, nextRunDate: s.nextRunDate });
   } catch (e) { return fail(res, e, 'save the schedule'); }
 });
 
-router.patch('/:id', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.patch('/:id', queryRateLimit, verifyUserToken, async (req, res) => {
   if (!ID.test(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid schedule id' });
   try {
     const s = await updateSchedule({ businessId: req.user.uid, id: req.params.id, input: req.body || {}, actor: actorFrom(req), req });
@@ -36,7 +36,7 @@ router.patch('/:id', queryRateLimit, verifyFirebaseToken, async (req, res) => {
   } catch (e) { return fail(res, e, 'update the schedule'); }
 });
 
-router.delete('/:id', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.delete('/:id', queryRateLimit, verifyUserToken, async (req, res) => {
   if (!ID.test(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid schedule id' });
   try {
     await deleteSchedule({ businessId: req.user.uid, id: req.params.id, actor: actorFrom(req), req });

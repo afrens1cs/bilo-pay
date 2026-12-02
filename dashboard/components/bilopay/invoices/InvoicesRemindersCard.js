@@ -1,7 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { collection, query, where, limit, onSnapshot } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { watchInvoices } from '@/lib/data';
 import RemindButtons from './RemindButtons';
 import { AlertIcon, CheckIcon, RepeatIcon, UploadIcon } from '../Icons';
 import { kes, balanceOf, isOverdue, todayYmd, fmtDate } from '../format';
@@ -14,8 +13,7 @@ export default function InvoicesRemindersCard({ user, showToast, onOpen }) {
 
   useEffect(() => {
     if (!user) return undefined;
-    const q = query(collection(db, 'invoices'), where('businessId', '==', user.uid), limit(200));
-    return onSnapshot(q, (snap) => { setInvoices(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); setError(null); },
+    return watchInvoices(user.uid, (list) => { setInvoices(list); setError(null); },
       () => setError('Couldn’t load invoices'));
   }, [user]);
 
