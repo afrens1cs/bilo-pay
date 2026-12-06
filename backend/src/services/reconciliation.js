@@ -26,21 +26,21 @@ function nairobiDate(d) {
 //    only when the invoice has no ledger at all.
 async function checkMpesaCredited(since, issues) {
   const txns = await db.query(
-    `select t.id, t.business_id, t.invoice_id, t.receipt_number, t.amount, t.paid_amount,
+    `select t.id, t.business_id, t.invoice_id, t.source, t.receipt_number, t.amount, t.paid_amount,
             i.receipt_number as invoice_receipt,
             coalesce((select array_agg(p.id) from invoice_payments p where p.invoice_id = t.invoice_id), '{}') as ledger_ids
        from transactions t join invoices i on i.id = t.invoice_id
       where t.status = 'success' and t.completed_at >= $1 and t.source <> 'c2b'`, [since]);
   for (const tx of txns) {
     const ledger = new Set(tx.ledgerIds);
-    if (ledger.has(`stk_${tx.id}`)) continue;
+    if (ledger.has(`stk_${tx.id}`) || ledger.has(`pesapal_${tx.id}`)) continue;
     if (tx.receiptNumber && ledger.has(receiptDocId(tx.receiptNumber))) continue;
     if (tx.receiptNumber && ledger.size === 0 && tx.invoiceReceipt === tx.receiptNumber) continue;
     issues.push({
       type: 'payment_not_credited', severity: 'critical',
       businessId: tx.businessId, invoiceId: tx.invoiceId,
       receiptNumber: tx.receiptNumber || null, amount: tx.paidAmount ?? tx.amount,
-      detail: `M-Pesa ${tx.receiptNumber || tx.id} succeeded but invoice ${tx.invoiceId} has no ledger entry for it`,
+      detail: `${tx.source === 'pesapal' ? 'Card (Pesapal)' : 'M-Pesa'} ${tx.receiptNumber || tx.id} succeeded but invoice ${tx.invoiceId} has no ledger entry for it`,
     });
   }
   return txns.length;
@@ -71,7 +71,7 @@ async function checkInvoiceTotals(since, issues) {
 // 3. STK pushes still pending long after the parent should have answered.
 async function checkStalePending(since, now, issues) {
   const rows = await db.query(
-    "select id, business_id, invoice_id, amount, created_at from transactions where status = 'pending' and created_at >= $1",
+    "select id, business_id, invoice_id, amount, created_at from transactions where status = 'pending' and source = 'stk_push' and created_at >= $1",
     [since]);
   const cutoff = now.getTime() - STALE_PENDING_MINUTES * 60 * 1000;
   for (const tx of rows) {

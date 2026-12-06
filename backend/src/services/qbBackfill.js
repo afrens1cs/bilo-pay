@@ -86,7 +86,7 @@ async function planBackfill(businessId) {
     events.sort((a, b) => a.at - b.at).forEach((e) => steps.push(e));
   }
 
-  // M-Pesa payments not tied to an invoice → Sales Receipts.
+  // M-Pesa and card payments not tied to an invoice → Sales Receipts.
   const txns = await db.query(
     "select * from transactions where business_id = $1 and status = 'success' and invoice_id is null", [businessId]);
   txns
@@ -99,7 +99,8 @@ async function planBackfill(businessId) {
         businessId, invoiceId: null, email: t.customerEmail, name: t.customerName || null,
         amount: t.paidAmount ?? t.amount, currency: 'KES', receiptNumber: t.receiptNumber,
         lineItems: [{ description: t.accountRef || 'Payment', amount: t.paidAmount ?? t.amount }],
-        paymentMethod: 'M-Pesa', mark: { table: 'transactions', id: t.id },
+        paymentMethod: t.source === 'pesapal' ? 'Card/Bank Transfer (Pesapal)' : 'M-Pesa',
+        mark: { table: 'transactions', id: t.id },
       },
     }));
 
