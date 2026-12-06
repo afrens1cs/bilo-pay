@@ -66,6 +66,9 @@ async function getBusinessCredentials(businessId) {
     return { ...biz, businessId: biz.id, passkey: await loadPasskey(businessId) };
   } catch (err) {
     console.error(`[Daraja] Failed to fetch credentials for business ${businessId}: ${err.message}`);
+    // A database outage is not "no such business": let the caller answer
+    // with a retryable error instead of telling the customer the link is wrong.
+    if (db.isConnError(err)) throw err;
     return null;
   }
 }

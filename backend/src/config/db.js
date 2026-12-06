@@ -29,9 +29,57 @@ if (!process.env.DATABASE_URL) {
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: Number(process.env.DB_POOL_MAX) || 10,
+  // A new connection to the Supabase pooler costs seconds on a slow link, so
+  // keep idle ones for 5 min (pg's default is 10 s) and keep the TCP link alive.
+  idleTimeoutMillis: 5 * 60_000,
+  keepAlive: true,
+  // Never wait forever for a connection (pg's default is no timeout).
+  connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 10_000,
   // TLS comes from the URL: hosted Supabase needs `?sslmode=require`.
 });
 pool.on('error', (e) => console.error(`[DB] Idle client error: ${e.message}`));
+
+// Errors where the connection itself failed, not the SQL.
+const CONN_ERROR = /Connection terminated|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|timeout exceeded when trying to connect|Client has encountered a connection error/i;
+const isConnError = (e) => CONN_ERROR.test(e?.message || '') || CONN_ERROR.test(e?.code || '');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const DB_ATTEMPTS = 3;
+
+// Getting a connection is always safe to retry: no SQL has run yet.
+async function connectWithRetry() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await pool.connect();
+    } catch (e) {
+      if (attempt >= DB_ATTEMPTS || !isConnError(e)) throw e;
+      console.warn(`[DB] connect failed (${e.message}) — retry ${attempt}/${DB_ATTEMPTS - 1}`);
+      await sleep(200 * attempt);
+    }
+  }
+}
+
+// Runs one statement outside a transaction. A statement that dies with its
+// connection is re-run only when it is a plain SELECT: a write may already
+// have committed before the link dropped.
+const poolRunner = {
+  async query(text, params) {
+    const readOnly = /^\s*select\b/i.test(text);
+    for (let attempt = 1; ; attempt++) {
+      const client = await connectWithRetry();
+      try {
+        const r = await client.query(text, params);
+        client.release();
+        return r;
+      } catch (e) {
+        const conn = isConnError(e);
+        client.release(conn ? e : undefined); // drop a broken connection from the pool
+        if (!conn || !readOnly || attempt >= DB_ATTEMPTS) throw e;
+        console.warn(`[DB] query lost its connection (${e.message}) — retry ${attempt}/${DB_ATTEMPTS - 1}`);
+        await sleep(200 * attempt);
+      }
+    }
+  },
+};
 
 // --- case mapping -------------------------------------------------------------
 const toCamel = (s) => s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
@@ -134,27 +182,29 @@ function helpers(runner) {
   return { query, one, insert, update, remove };
 }
 
-const base = helpers(pool);
+const base = helpers(poolRunner);
 
 // Runs fn in a transaction. Retries on serialization failures / deadlocks
 // (the Firestore runTransaction equivalent). Use SELECT ... FOR UPDATE to lock
 // rows you read and then write.
 async function tx(fn, { retries = 3, isolation = 'read committed' } = {}) {
   for (let attempt = 1; ; attempt++) {
-    const client = await pool.connect();
+    const client = await connectWithRetry();
+    let broken = false;
     try {
       await client.query(`begin isolation level ${isolation}`);
       const result = await fn({ ...helpers(client), client });
       await client.query('commit');
       return result;
     } catch (e) {
-      await client.query('rollback').catch(() => {});
+      broken = isConnError(e);
+      if (!broken) await client.query('rollback').catch(() => {});
       if (attempt < retries && ['40001', '40P01'].includes(e.code)) continue;
       throw e;
     } finally {
-      client.release();
+      client.release(broken ? true : undefined);
     }
   }
 }
 
-module.exports = { pool, ...base, tx, NOW, json, camelRow, toSnake, toCamel };
+module.exports = { pool, ...base, tx, NOW, json, camelRow, toSnake, toCamel, isConnError };
