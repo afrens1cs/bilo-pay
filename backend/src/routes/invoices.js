@@ -5,7 +5,7 @@ const { body, validationResult } = require('express-validator');
 const db = require('../config/db');
 const { createInvoice, updateInvoice, deleteInvoice, getInvoice, paymentRules } = require('../services/invoices');
 const { issueCreditNote, applyFamilyCredit, loadAdjustments } = require('../services/adjustments');
-const { sendInvoiceEmail, sendCreditNoteEmail } = require('../services/email');
+const { sendInvoiceEmail, sendCreditNoteEmail, emailEnabled } = require('../services/email');
 const { generateInvoicePdf } = require('../services/pdf');
 const { getBusinessCredentials } = require('../services/daraja');
 const { syncQB } = require('../services/qbSync');
@@ -158,6 +158,9 @@ router.post('/:invoiceId/resend', verifyUserToken, async (req, res) => {
 
     const biz = await getBusinessCredentials(invoice.businessId);
     if (!biz) return res.status(404).json({ success: false, error: 'Business not found' });
+
+    if (!invoice.parentEmail) return res.status(409).json({ success: false, error: 'This invoice has no email address. Add one, then resend.' });
+    if (!emailEnabled()) return res.status(503).json({ success: false, error: 'Email sending isn’t configured on the server.' });
 
     // Respond immediately, send in background
     res.json({ success: true, message: `Invoice resent to ${invoice.parentEmail}` });

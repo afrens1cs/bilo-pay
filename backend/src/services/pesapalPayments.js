@@ -123,7 +123,7 @@ async function recordPesapalOutcome({ trackingId, merchantRef, invoiceId, status
         updatedAt: db.NOW,
         providerData,
       }, { returning: null });
-      return { outcome, changed: true };
+      return { outcome, changed: true, row };
     }
 
     if (outcome === 'failed' && row.status === 'pending') {

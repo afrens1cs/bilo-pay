@@ -12,6 +12,7 @@ const { getBusinessCredentials } = require('../services/daraja');
 const db = require('../config/db');
 const { recordStripeIntent, recordStripeSuccess, recordStripeFailure, fromMinor } = require('../services/stripePayments');
 const { auditEvent } = require('../services/audit');
+const { sendPaymentReceiptEmail } = require('../services/email');
 const { maskPhone } = require('../lib/phone');
 const { verifyUserToken } = require('../middleware/auth');
 
@@ -180,6 +181,24 @@ router.post('/webhook', async (req, res) => {
         }, { success: true });
 
         console.log(`[Stripe Webhook] payment_intent.succeeded: ${intent.id} ${intent.amount} ${intent.currency}`);
+
+        const receiptTo = intent.metadata?.customerEmail || intent.receipt_email || null;
+        if (businessId && receiptTo) {
+          try {
+            const biz = await getBusinessCredentials(businessId);
+            if (biz) {
+              await sendPaymentReceiptEmail({
+                biz, to: receiptTo,
+                amountPaid: fromMinor(intent.amount_received ?? intent.amount, intent.currency),
+                currency: String(intent.currency || 'kes').toUpperCase(),
+                receiptNumber: intent.id, paymentMethod: 'Card (Stripe)',
+                description: intent.metadata?.description || null,
+              });
+            }
+          } catch (mailErr) {
+            console.error(`[Stripe Webhook] Receipt email failed (non-fatal): ${mailErr.message}`);
+          }
+        }
 
         if (businessId && customerPhone) {
           const biz = await getBusinessCredentials(businessId);

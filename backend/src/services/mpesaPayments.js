@@ -16,7 +16,7 @@ const db = require('../config/db');
 const { markInvoicePaid } = require('./invoices');
 const { markInvoicePaid: markGHLInvoicePaid } = require('./ghlOAuth');
 const { getBusinessCredentials } = require('./daraja');
-const { sendReceiptEmail } = require('./email');
+const { sendReceiptEmail, sendPaymentReceiptEmail } = require('./email');
 const { syncQB } = require('./qbSync');
 const { getFailureReason, reasonForKey } = require('../lib/mpesaResultCodes');
 
@@ -131,16 +131,26 @@ async function recordStkSuccess({ businessId, txData, receiptNumber = null, amou
     retryOf: txData.retryOf || null,
   }, { success: true });
 
-  if (invoice?.parentEmail) {
+  // Receipt to the invoice's email, else to the email the payer typed on the
+  // payment page. Runs once: only the handler that claimed the payment gets here.
+  const receiptTo = invoice?.parentEmail || txData.customerEmail || null;
+  if (receiptTo) {
     try {
       const biz = await getBusinessCredentials(businessId);
       if (biz) {
         const BASE_URL = process.env.APP_BASE_URL || 'http://localhost:3001';
-        await sendReceiptEmail({
-          biz, invoice, amountPaid: paid, receiptNumber: reference,
-          referenceLabel: receiptNumber ? undefined : 'Payment reference', // receipt no. not known yet
-          receiptUrl: `${BASE_URL}/api/invoices/${txData.invoiceId}/receipt`,
-        });
+        const referenceLabel = receiptNumber ? undefined : 'Payment reference'; // receipt no. not known yet
+        if (invoice) {
+          await sendReceiptEmail({
+            biz, invoice, amountPaid: paid, receiptNumber: reference, referenceLabel, to: receiptTo,
+            receiptUrl: `${BASE_URL}/api/invoices/${txData.invoiceId}/receipt`,
+          });
+        } else {
+          await sendPaymentReceiptEmail({
+            biz, to: receiptTo, payerName: txData.customerName || null, amountPaid: paid,
+            receiptNumber: reference, referenceLabel,
+          });
+        }
       }
     } catch (mailErr) {
       console.error(`[MpesaPayment] Receipt email failed (non-fatal): ${mailErr.message}`);

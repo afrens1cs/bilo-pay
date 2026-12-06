@@ -2,7 +2,7 @@ const express = require('express');
 const { submitOrder, getTransactionStatus, makeMerchantRef, parseInvoiceId } = require('../services/pesapal');
 const { getInvoice, markInvoicePaid, checkPaymentAmount } = require('../services/invoices');
 const { getBusinessCredentials }            = require('../services/daraja');
-const { sendReceiptEmail }                  = require('../services/email');
+const { sendReceiptEmail, sendPaymentReceiptEmail } = require('../services/email');
 const { syncQB } = require('../services/qbSync');
 const { cardPaymentsAllowed } = require('../lib/paymentMethods');
 const { receiptDocId } = require('../lib/money');
@@ -27,7 +27,7 @@ async function processPayment(merchantRef, trackingId) {
   // Every outcome lands in `transactions` first (generic payments included),
   // whatever happens to the invoice below.
   const status = await getTransactionStatus(trackingId);
-  const { outcome } = await recordPesapalOutcome({ trackingId, merchantRef, invoiceId, status });
+  const { outcome, changed, row } = await recordPesapalOutcome({ trackingId, merchantRef, invoiceId, status });
 
   if (outcome !== 'success') {
     // status_code: 0=INVALID (no completed payment on Pesapal's side), 2=FAILED, 3=REVERSED.
@@ -43,6 +43,20 @@ async function processPayment(merchantRef, trackingId) {
 
   if (!invoiceId) {
     console.log(`[Pesapal] Generic payment recorded — ${trackingId} merchantRef=${merchantRef}`);
+    // Receipt to the payer, once (IPN and the browser callback both get here).
+    if (changed && row?.customerEmail) {
+      try {
+        const biz = await getBusinessCredentials(row.businessId);
+        if (biz) {
+          await sendPaymentReceiptEmail({
+            biz, to: row.customerEmail, payerName: row.customerName || null,
+            amountPaid: Number(status.amount), currency: status.currency || 'KES',
+            receiptNumber: `PSP-${status.confirmation_code || trackingId}`,
+            paymentMethod: 'Card / bank transfer (Pesapal)', description: row.accountRef || null,
+          });
+        }
+      } catch (e) { console.error(`[Pesapal] Receipt email failed: ${pesapalErr(e)}`); }
+    }
     return;
   }
 
