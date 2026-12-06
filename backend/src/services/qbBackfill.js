@@ -97,9 +97,9 @@ async function planBackfill(businessId) {
       label: `Sales receipt ${t.receiptNumber} (KES ${t.paidAmount ?? t.amount}, no invoice)`,
       args: {
         businessId, invoiceId: null, email: t.customerEmail, name: t.customerName || null,
-        amount: t.paidAmount ?? t.amount, currency: 'KES', receiptNumber: t.receiptNumber,
+        amount: t.paidAmount ?? t.amount, currency: t.currency || 'KES', receiptNumber: t.receiptNumber,
         lineItems: [{ description: t.accountRef || 'Payment', amount: t.paidAmount ?? t.amount }],
-        paymentMethod: t.source === 'pesapal' ? 'Card/Bank Transfer (Pesapal)' : 'M-Pesa',
+        paymentMethod: { pesapal: 'Card/Bank Transfer (Pesapal)', stripe: 'Card (Stripe)' }[t.source] || 'M-Pesa',
         mark: { table: 'transactions', id: t.id },
       },
     }));

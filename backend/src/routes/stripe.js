@@ -10,6 +10,7 @@ const {
 const { findOrCreateContact, updateContactPayment, createContactNote } = require('../services/ghl');
 const { getBusinessCredentials } = require('../services/daraja');
 const db = require('../config/db');
+const { recordStripeIntent, recordStripeSuccess, recordStripeFailure, fromMinor } = require('../services/stripePayments');
 const { auditEvent } = require('../services/audit');
 const { maskPhone } = require('../lib/phone');
 const { verifyUserToken } = require('../middleware/auth');
@@ -102,18 +103,17 @@ router.post(
         }
       );
 
-      await db.insert('stripe_transactions', {
-        id: intent.id,
+      await recordStripeIntent({
+        intentId: intent.id,
         businessId,
-        amount: parseInt(amount, 10),
-        currency: currency.toLowerCase(),
-        status: 'pending',
+        amountMinor: parseInt(amount, 10),
+        currency,
         stripeAccountId: biz.stripeAccountId,
         ghlLocationId: biz.ghlLocationId || null,
-        customerPhone: customerPhone || null,
-        customerEmail: customerEmail || null,
-        description: description || null,
-      }, { onConflict: 'id', returning: null });
+        customerPhone,
+        customerEmail,
+        description,
+      });
 
       await auditEvent(businessId, 'card_payment_initiated', {
         paymentIntentId: intent.id,
@@ -166,10 +166,11 @@ router.post('/webhook', async (req, res) => {
         const intent = event.data.object;
         const { businessId, customerPhone } = intent.metadata;
 
-        await db.update('stripe_transactions', { id: intent.id }, {
-          status: 'succeeded',
-          completedAt: db.NOW,
-        }, { returning: null });
+        // Stripe resends webhooks: only the first delivery records and syncs.
+        if (!(await recordStripeSuccess(intent))) {
+          console.log(`[Stripe Webhook] payment_intent.succeeded: ${intent.id} already recorded`);
+          return;
+        }
 
         await auditEvent(businessId, 'card_payment_succeeded', {
           paymentIntentId: intent.id,
@@ -189,11 +190,11 @@ router.post('/webhook', async (req, res) => {
             });
 
             if (contactId) {
-              await db.update('stripe_transactions', { id: intent.id }, { ghlContactId: contactId }, { returning: null });
+              await db.update('transactions', { id: intent.id }, { ghlContactId: contactId }, { returning: null });
 
               await updateContactPayment({
                 contactId,
-                amount: intent.amount,
+                amount: fromMinor(intent.amount_received ?? intent.amount, intent.currency),
                 accountRef: intent.id,
                 receiptNumber: intent.id,
                 locationId: biz.ghlLocationId,
@@ -202,7 +203,7 @@ router.post('/webhook', async (req, res) => {
 
               await createContactNote({
                 contactId,
-                body: `Card payment received\nAmount: ${intent.currency.toUpperCase()} ${intent.amount}\nPayment Intent: ${intent.id}\nDate: ${new Date().toISOString()}`,
+                body: `Card payment received\nAmount: ${intent.currency.toUpperCase()} ${fromMinor(intent.amount_received ?? intent.amount, intent.currency)}\nPayment Intent: ${intent.id}\nDate: ${new Date().toISOString()}`,
               });
             }
           }
@@ -212,8 +213,7 @@ router.post('/webhook', async (req, res) => {
         const { businessId } = intent.metadata;
         const failureMessage = intent.last_payment_error?.message || 'Payment failed';
 
-        // The failure message is kept in the audit log (stripe_transactions has no column for it).
-        await db.update('stripe_transactions', { id: intent.id }, { status: 'failed' }, { returning: null });
+        await recordStripeFailure(intent, failureMessage);
 
         await auditEvent(businessId, 'card_payment_failed', {
           paymentIntentId: intent.id,

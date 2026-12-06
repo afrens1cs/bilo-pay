@@ -18,6 +18,7 @@ const admin = require('firebase-admin');
 const { Timestamp, DocumentReference } = require('firebase-admin/firestore');
 const { pool, toSnake } = require('../src/config/db');
 const { encrypt } = require('../src/lib/secretBox');
+const { fromMinor, maskPhone: maskStripePhone } = require('../src/services/stripePayments');
 
 const COMMIT = process.argv.includes('--commit');
 
@@ -319,9 +320,23 @@ async function integrationsEtc() {
   for (const d of await all(fs.collection('ghl_oauth_tokens'))) await put('ghl_oauth_tokens', { ...d.data(), locationId: d.id });
   for (const d of await all(fs.collection('sms_usage'))) await put('sms_usage', d.data());
   for (const d of await all(fs.collection('sms_optouts'))) await put('sms_optouts', { phoneHash: d.id, ...d.data() });
+  // Stripe payments live in transactions (source 'stripe'); amounts there are
+  // whole units, Stripe's are minor units.
   for (const d of await all(fs.collection('stripe_transactions'))) {
-    const { paymentIntentId, ...s } = d.data();
-    await put('stripe_transactions', { id: d.id, ...s, businessId: businessIds.has(s.businessId) ? s.businessId : null });
+    const s = d.data();
+    if (!businessIds.has(s.businessId)) { skip(`stripe_transaction ${d.id}`, `business ${s.businessId} missing`); continue; }
+    const ok = s.status === 'succeeded';
+    await put('transactions', {
+      id: d.id, businessId: s.businessId, source: 'stripe',
+      status: ok ? 'success' : (s.status === 'failed' || s.status === 'canceled' ? 'failed' : 'pending'),
+      amount: fromMinor(s.amount, s.currency), paidAmount: ok ? fromMinor(s.amount, s.currency) : null,
+      currency: String(s.currency || 'kes').toUpperCase(), phone: maskStripePhone(s.customerPhone),
+      customerEmail: s.customerEmail || null, accountRef: s.description || null,
+      ghlLocationId: s.ghlLocationId || null, ghlContactId: s.ghlContactId || null,
+      receiptNumber: ok ? d.id : null, confirmedBy: ok ? 'stripe' : null,
+      providerData: { stripeAccountId: s.stripeAccountId || null, amountMinor: Number(s.amount) },
+      completedAt: s.completedAt || null, createdAt: s.createdAt, updatedAt: s.updatedAt || s.createdAt,
+    }, {});
   }
   for (const d of await all(fs.collection('security_events'))) await put('security_events', d.data());
   for (const d of await all(fs.collection('mpesa_audit_log'))) {
