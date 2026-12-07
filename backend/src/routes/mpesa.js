@@ -14,7 +14,9 @@ const {
   createContactNote,
   triggerGHLWorkflow,
 } = require('../services/ghl');
-const { recordStkSuccess, recordStkFailure, claimOnce, claimC2BReceipt } = require('../services/mpesaPayments');
+const { recordStkSuccess, recordStkFailure, claimC2BReceipt } = require('../services/mpesaPayments');
+const { storeCallback, processCallbackEvent } = require('../services/mpesaCallbacks');
+const { parseStkCallback } = require('../lib/stkCallback');
 const { getFailureReason, reasonForKey, interpretQuery } = require('../lib/mpesaResultCodes');
 const db = require('../config/db');
 const { config } = require('../config/daraja');
@@ -106,84 +108,38 @@ router.post(
   }
 );
 
-// POST /api/mpesa/callback — STK Push result from Safaricom
-router.post('/callback', verifySafaricomCallback, (req, res) => {
+// POST /api/mpesa/callback — STK Push result from Safaricom.
+// Token-checked (verifySafaricomCallback), validated, then STORED before we
+// answer: Safaricom gets "Accepted" only once the callback is durable in
+// mpesa_callback_events, and 503 if it can't be stored. Processing (matching it
+// to our STK attempt and recording the payment) runs after the answer and is
+// retried from the stored event — see services/mpesaCallbacks.js.
+router.post('/callback', verifySafaricomCallback, async (req, res) => {
+  const parsed = parseStkCallback(req.body);
+  const ip = getClientIP(req);
+
+  if (!parsed.ok) {
+    console.error(`[Callback] Rejected invalid callback: ${parsed.error}`);
+    // Keep the evidence (authenticated sender), but never apply it.
+    await storeCallback({ body: req.body, parsed, ip })
+      .catch((e) => console.error(`[Callback] Could not store rejected callback: ${e.message}`));
+    return res.status(400).json({ ResultCode: 1, ResultDesc: 'Rejected: invalid callback' });
+  }
+
+  let stored;
+  try {
+    stored = await storeCallback({ body: req.body, parsed, ip });
+  } catch (e) {
+    console.error(`[RECONCILE] Could not store STK callback for ${parsed.callback.checkoutRequestId} (ResultCode=${parsed.callback.resultCode}): ${e.message}`);
+    return res.status(503).json({ ResultCode: 1, ResultDesc: 'Temporarily unavailable' });
+  }
+
+  console.log(`[Callback] Stored ${stored.duplicate ? 'duplicate delivery of ' : ''}event ${stored.id} for ${parsed.callback.checkoutRequestId} ResultCode=${parsed.callback.resultCode}`);
   res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
 
-  setImmediate(async () => {
-    try {
-      const callback = req.body?.Body?.stkCallback;
-      if (!callback) {
-        console.error('[Callback] Invalid callback body — missing Body.stkCallback');
-        return;
-      }
-
-      const { MerchantRequestID, CheckoutRequestID, ResultCode, ResultDesc } = callback;
-      console.log(`[Callback] Received for ${CheckoutRequestID} ResultCode=${ResultCode}`);
-
-      const resolved = await resolveTransaction(CheckoutRequestID);
-      if (!resolved) {
-        console.error(`[Callback] No transaction found for CheckoutRequestID: ${CheckoutRequestID}`);
-        return;
-      }
-
-      const { tx: txData, businessId } = resolved;
-
-      if (ResultCode === 0) {
-        const items = callback.CallbackMetadata?.Item || [];
-        const getValue = (name) => items.find((i) => i.Name === name)?.Value;
-
-        const amount = getValue('Amount');
-        const receiptNumber = getValue('MpesaReceiptNumber');
-        const rawPhone = getValue('PhoneNumber');
-
-        if (!receiptNumber) {
-          console.error(`[RECONCILE] Success callback for ${CheckoutRequestID} has no MpesaReceiptNumber — not recorded`);
-          return;
-        }
-
-        await recordStkSuccess({
-          businessId, txData: { ...txData, checkoutRequestId: CheckoutRequestID },
-          receiptNumber, amount, merchantRequestId: MerchantRequestID, source: 'callback',
-        });
-
-        // GHL contact sync needs the payer's phone, which only the callback has —
-        // so it runs here (once) even if the status poll recorded the payment first.
-        if (txData.ghlLocationId && await claimOnce(CheckoutRequestID, 'ghlContactSyncedAt')) {
-          const contactId = await findOrCreateContact({
-            phone: String(rawPhone),
-            locationId: txData.ghlLocationId,
-          });
-
-          if (contactId) {
-            await db.update('transactions', { id: CheckoutRequestID }, { ghlContactId: contactId }, { returning: null });
-
-            await updateContactPayment({
-              contactId,
-              amount,
-              accountRef: txData.accountRef,
-              receiptNumber,
-              locationId: txData.ghlLocationId,
-              method: 'mpesa',
-            });
-
-            await createContactNote({
-              contactId,
-              body: `M-Pesa payment received\nAmount: KES ${amount}\nReceipt: ${receiptNumber}\nReference: ${txData.accountRef}\nDate: ${new Date().toISOString()}`,
-            });
-
-            const workflowId = process.env.DARAJA_GHL_WORKFLOW_ID;
-            if (workflowId) {
-              await triggerGHLWorkflow({ contactId, workflowId });
-            }
-          }
-        }
-      } else {
-        await recordStkFailure({ txId: CheckoutRequestID, businessId, resultCode: Number(ResultCode), resultDesc: ResultDesc, source: 'callback' });
-      }
-    } catch (e) {
-      console.error(`[Callback] Async processing error: ${e.message}`);
-    }
+  setImmediate(() => {
+    processCallbackEvent(stored.id).catch((e) =>
+      console.error(`[Callback] Event ${stored.id} processing error (will retry): ${e.message}`));
   });
 });
 

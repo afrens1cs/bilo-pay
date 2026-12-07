@@ -11,6 +11,8 @@
     "start:local": "node src/server.js",
     "test": "node --test test/unit/*.test.js",
     "test:integration": "firebase emulators:exec --only firestore --project demo-bilohub \"node --test --test-concurrency=1 test/integration/*.test.js test/rules/*.test.js\"",
+    "test:pg": "bash scripts/test-pg.sh",
+    "pretest:pg": "npm run build:emails --silent",
     "test:all": "npm test && npm run test:integration",
     "reconcile": "node src/scripts/reconcile.js",
     "qb:backfill": "node src/scripts/qbBackfill.js",

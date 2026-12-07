@@ -44,6 +44,8 @@ const { processQBQueue } = require('./services/qbSync');
 const { processWebhookOutbox } = require('./services/webhookOutbox');
 const { runReconciliation } = require('./services/reconciliation');
 const { runStkReconciler } = require('./services/stkReconciler');
+const { processDueCallbackEvents } = require('./services/mpesaCallbacks');
+const { errorHandler } = require('./middleware/errorHandler');
 const { runRecurring } = require('./services/recurring');
 
 const app = express();
@@ -121,11 +123,9 @@ if (process.env.NODE_ENV !== 'production' && process.env.APP_ENV !== 'production
 // Report unhandled route errors to Sentry, then fall through to our handler
 if (sentryEnabled) Sentry.setupExpressErrorHandler(app);
 
-// Global error handler — never expose internals to client
-app.use((err, _req, res, _next) => {
-  console.error(`[Server] Unhandled error: ${err.message}`);
-  res.status(500).json({ success: false, error: 'Internal server error' });
-});
+// Global error handler — never expose internals to client; malformed JSON
+// is 400 and an oversized body 413 (middleware/errorHandler.js).
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3001;
 const DARAJA_ENV = process.env.DARAJA_ENV || 'sandbox';
@@ -186,6 +186,19 @@ cronJob('stk-reconciler', '* * * * *', 'UTC', async () => {
   if (stkRunning) return; // a slow run must not overlap the next minute's
   stkRunning = true;
   try { await runStkReconciler(); } finally { stkRunning = false; }
+}, false);
+
+// Stored Safaricom callbacks whose processing failed (or whose worker died):
+// retry every minute with backoff (services/mpesaCallbacks.js). Recovers a
+// payment even when the STK status query can't (sandbox 404.001.01).
+let callbacksRunning = false;
+cronJob('mpesa-callback-retry', '* * * * *', 'UTC', async () => {
+  if (callbacksRunning) return;
+  callbacksRunning = true;
+  try {
+    const stats = await processDueCallbackEvents();
+    if (stats.due) console.log(`[MpesaCallback] retry run ${JSON.stringify(stats)}`);
+  } finally { callbacksRunning = false; }
 }, false);
 
 // Daily payment reconciliation — 06:30 Nairobi time, before the school day.
