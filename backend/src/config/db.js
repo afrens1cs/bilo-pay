@@ -38,6 +38,13 @@ const pool = new Pool({
   // TLS comes from the URL: hosted Supabase needs `?sslmode=require`.
 });
 pool.on('error', (e) => console.error(`[DB] Idle client error: ${e.message}`));
+// pg-pool takes its error listener off a client while it is checked out, so a
+// link dropped mid-checkout (ECONNRESET from the Supabase pooler) would emit an
+// unhandled 'error' and kill the process. Give every client a listener for its
+// whole life; the in-flight query still rejects, and the retry logic handles it.
+pool.on('connect', (client) => {
+  client.on('error', (e) => console.error(`[DB] Client connection error: ${e.message}`));
+});
 
 // Errors where the connection itself failed, not the SQL.
 const CONN_ERROR = /Connection terminated|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|timeout exceeded when trying to connect|Client has encountered a connection error/i;
