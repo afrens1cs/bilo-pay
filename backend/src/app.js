@@ -73,6 +73,21 @@ app.use('/assets', (_req, res) => res.sendStatus(404));
 // routes only (the global parser below then skips the already-parsed body).
 app.use('/api/invoices/import', express.json({ limit: '600kb' }));
 
+// Netlify Functions pass the body as a plain string (after our base64 decode in
+// the function handler). Express's json() middleware only parses when there is
+// no body object yet AND the stream has not been consumed. When serverless-http
+// puts a string in req.body, json() sees it's already set and skips it. We
+// detect that case and re-parse so req.body becomes a proper JS object.
+app.use((req, _res, next) => {
+  if (typeof req.body === 'string' && req.body.length > 0) {
+    const ct = req.headers['content-type'] || '';
+    if (ct.includes('application/json')) {
+      try { req.body = JSON.parse(req.body); } catch { /* leave as string, json() will reject */ }
+    }
+  }
+  next();
+});
+
 // Capture raw body for Stripe webhook signature verification before JSON parsing
 app.use(
   express.json({
