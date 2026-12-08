@@ -17,6 +17,13 @@ const handler = serverless(app, {
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'image/*',
   ],
+  // Netlify sends the request body as a base64-encoded string when the
+  // content-type is not text. Decode it so Express's JSON parser sees raw bytes.
+  request(req, event) {
+    if (event.isBase64Encoded && event.body) {
+      req.body = Buffer.from(event.body, 'base64');
+    }
+  },
 });
 
 // serverless-http sets req.ip from requestContext.identity.sourceIp, which
