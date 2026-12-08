@@ -1,0 +1,38 @@
+# BiloPay backend on Netlify Functions. Create a separate Netlify site with
+# Base directory = "backend" (Netlify then reads this file). The dashboard site
+# uses the repo-root netlify.toml.
+#
+# Static files in public/ (the payment page and /assets) come from the CDN;
+# every other request goes to the Express app in netlify/functions/api.js.
+# Secrets (DATABASE_URL, Daraja, Pesapal, Brevo, ...) are set in the Netlify UI,
+# never here.
+
+[build]
+  command   = "npm run build"        # compiles the email templates (emails/dist)
+  publish   = "public"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "20"                # package.json engines: 20.x
+
+[functions]
+  # zisi keeps files at their repo paths, so __dirname-based reads still work:
+  # public/index.html (src/app.js) and emails/dist/index.cjs (src/services/email.js).
+  # It also ships whole dependency folders, so pdfkit's font data (.afm) is included.
+  node_bundler = "zisi"
+
+[functions.api]
+  included_files = ["emails/dist/**", "public/**"]
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000, immutable"
+
+# Everything that is not a static file goes to the Express app: /api/* (M-Pesa
+# callback included), /pay, /i/:id, unsubscribe and SMS opt-out. Static files
+# win over this rule because it is not forced.
+[[redirects]]
+  from   = "/*"
+  to     = "/.netlify/functions/api/:splat"
+  status = 200

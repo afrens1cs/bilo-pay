@@ -57,6 +57,7 @@
     "qrcode-generator": "1.4.4",
     "react": "19.1.10",
     "react-dom": "19.1.10",
+    "serverless-http": "^3.2.0",
     "stripe": "^22.1.1"
   },
   "devDependencies": {
