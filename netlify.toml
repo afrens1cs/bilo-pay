@@ -3,6 +3,7 @@
 [build]
   base    = "dashboard"
   command = "npm run build"
+  publish = ".next"
 
 [build.environment]
   # Replace this with your deployed backend URL (Railway / Render / VPS).
