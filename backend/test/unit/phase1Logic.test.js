@@ -1,6 +1,8 @@
 // Pure logic behind the Phase 1 reliability work. Modules that touch Firestore
 // are loaded against an (unused) emulator host so nothing reaches a real project.
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:1';
+// Pure-logic tests: config/db creates a lazy pool that never connects here.
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://unit-test@127.0.0.1:1/none';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { nextAction, dueAt, SCHEDULE_MIN, MAX_ATTEMPTS } = require('../../src/services/stkReconciler');

@@ -1,8 +1,8 @@
 // Dashboard → Integrations page. Every route acts on the signed-in school's
-// own settings (businessId = Firebase uid); there is no way to address another.
+// own settings (businessId = the signed-in user's business); there is no way to address another.
 
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { isProduction } = require('../config/env');
 const { validateCallbackUrl, last4 } = require('../lib/integrationKeys');
 const {
@@ -13,10 +13,10 @@ const { sendTestEvent } = require('../services/acuemevo');
 const { listUndelivered, resendNow } = require('../services/webhookOutbox');
 
 const router = express.Router();
-router.use(verifyFirebaseToken);
+router.use(verifyUserToken);
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-const toIso = (ts) => (ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : null);
+const toIso = (ts) => { const d = ts ? new Date(ts) : null; return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; };
 
 // Payment notification that hasn't reached Acuemevo yet, as the dashboard shows it.
 // Only fields the school already sees on its own invoices.

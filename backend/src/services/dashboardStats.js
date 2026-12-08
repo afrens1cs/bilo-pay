@@ -1,5 +1,5 @@
 // Chart data for the merchant Overview. Pure function over the same transactions
-// the dashboard shows (users/{uid}/transactions, limit 20), so every total here
+// the dashboard shows (the business's 20 newest transactions), so every total here
 // matches the hero card exactly. Only status === 'success' counts as collected.
 
 const { reasonForKey } = require('../lib/mpesaResultCodes');

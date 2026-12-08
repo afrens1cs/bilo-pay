@@ -1,7 +1,7 @@
 // QuickBooks catch-up for one school, after it connects QuickBooks.
 //   npm run qb:backfill -- --business <businessId>            # dry run: lists what would be sent
 //   npm run qb:backfill -- --business <businessId> --apply    # sends it
-// Safe to re-run. Uses the Firebase project and QB keys in the environment, e.g.
+// Safe to re-run. Uses the database and QB keys in the environment, e.g.
 //   railway run -e production -s Mpesa-intergration -- npm run qb:backfill -- --business X
 require('dotenv').config();
 const { runBackfill } = require('../services/qbBackfill');

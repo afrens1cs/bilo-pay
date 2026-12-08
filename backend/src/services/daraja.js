@@ -2,10 +2,10 @@ const axios = require('axios');
 const { stkParties } = require('../lib/mpesaParties');
 const NodeCache = require('node-cache');
 const { config } = require('../config/daraja');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { sanitizePhone, withCallbackToken } = require('../middleware/mpesaSecurity');
-const { FieldValue } = require('firebase-admin/firestore');
 const { loadPasskey } = require('./businessCredentials');
+const { auditEvent } = require('./audit');
 const { encrypt } = require('../lib/secretBox');
 
 const tokenCache = new NodeCache({ stdTTL: 3500, checkperiod: 60 });
@@ -61,20 +61,21 @@ function generatePassword(shortcode, passkey, timestamp) {
 async function getBusinessCredentials(businessId) {
   if (!businessId) return null;
   try {
-    const snap = await db.collection('users').doc(businessId).get();
-    if (!snap.exists) return null;
-    const biz = snap.data();
-    return { ...biz, passkey: await loadPasskey(businessId, biz) };
+    const biz = await db.one('select * from businesses where id = $1', [businessId]);
+    if (!biz) return null;
+    return { ...biz, businessId: biz.id, passkey: await loadPasskey(businessId) };
   } catch (err) {
     console.error(`[Daraja] Failed to fetch credentials for business ${businessId}: ${err.message}`);
+    // A database outage is not "no such business": let the caller answer
+    // with a retryable error instead of telling the customer the link is wrong.
+    if (db.isConnError(err)) throw err;
     return null;
   }
 }
 
-// Returns the sub-collection transaction ref for a given user/business + checkoutRequestId
-function txRef(businessId, checkoutRequestId) {
-  return db.collection('users').doc(businessId)
-    .collection('transactions').doc(checkoutRequestId);
+// A business's payment row by id (CheckoutRequestID / C2B TransID), or null.
+async function getTransaction(businessId, id) {
+  return db.one('select * from transactions where id = $1 and business_id = $2', [id, businessId]);
 }
 
 // `retry` links a new attempt to a failed one: { retryOf, rootCheckoutId, attempt, retriedBy }.
@@ -94,10 +95,10 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
     if (biz.accountType !== 'till' && biz.accountNumber) accountRef = biz.accountNumber; // stored as before
     passkey = biz.passkey;
     console.log(`[Daraja] Using business credentials: ${businessId} shortcode=${parties.businessShortCode} type=${parties.transactionType}`);
-  } else if (config.env === 'production') {
-    throw new Error(`Business ${businessId} not registered — cannot initiate payment in production`);
   } else {
-    console.warn(`[Daraja] Business ${businessId} not in Firestore — using global sandbox credentials`);
+    // Every payment row belongs to a business (foreign key), so an unknown
+    // business is refused before any prompt reaches the customer's phone.
+    throw new Error(`Business ${businessId} not registered — cannot initiate payment`);
   }
   const shortcode = parties.businessShortCode;
 
@@ -138,9 +139,10 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
   const { CheckoutRequestID, MerchantRequestID } = stkResponse;
   const maskedPhone = normalizedPhone.slice(-4).padStart(12, '*');
 
-  // Write transaction into the business sub-collection
-  await txRef(businessId, CheckoutRequestID).set({
-    checkoutRequestId: CheckoutRequestID,
+  // Record the attempt. Its id is the CheckoutRequestID, which is how the
+  // callback finds it (no separate index needed).
+  await db.insert('transactions', {
+    id: CheckoutRequestID,
     merchantRequestId: MerchantRequestID,
     phone: maskedPhone,
     amount: safeAmount,
@@ -160,26 +162,17 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
     queryAttempts: 0,
     status: 'pending',
     source: 'stk_push',
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+  }, { returning: null });
 
-  // Checkout index — lets the callback find the business quickly by CheckoutRequestID
-  await db.collection('checkout_index').doc(CheckoutRequestID).set({ businessId });
-
-  await db.collection('users').doc(businessId).collection('audit').add({
-    event: 'stk_push_initiated',
+  await auditEvent(businessId, 'stk_push_initiated', {
     checkoutRequestId: CheckoutRequestID,
-    businessId,
     method: 'mpesa',
     amount: safeAmount,
     phone: maskedPhone,
     ghlInvoiceId: ghlInvoiceId || null,
     retryOf: retry?.retryOf || null,
     retriedBy: retry?.retriedBy || null,
-    timestamp: FieldValue.serverTimestamp(),
-    success: true,
-  });
+  }, { success: true });
 
   console.log(
     `[Daraja] STK Push initiated: ${CheckoutRequestID} for ****${normalizedPhone.slice(-4)} KES ${safeAmount}`
@@ -255,18 +248,12 @@ async function registerC2BUrl(businessId) {
 async function findBusinessByLocationId(locationId) {
   if (!locationId) return null;
   try {
-    const snap = await db.collection('users')
-      .where('ghlLocationId', '==', locationId)
-      .where('isActive', '==', true)
-      .limit(1)
-      .get();
-    if (snap.empty) return null;
-    const doc = snap.docs[0];
-    return { ...doc.data(), businessId: doc.id };
+    const biz = await db.one('select * from businesses where ghl_location_id = $1 and is_active limit 1', [locationId]);
+    return biz ? { ...biz, businessId: biz.id } : null;
   } catch (err) {
     console.error(`[Daraja] findBusinessByLocationId failed: ${err.message}`);
     return null;
   }
 }
 
-module.exports = { getAccessToken, getBusinessCredentials, initiateSTKPush, querySTKStatus, registerC2BUrl, txRef, findBusinessByLocationId };
+module.exports = { getAccessToken, getBusinessCredentials, initiateSTKPush, querySTKStatus, registerC2BUrl, getTransaction, findBusinessByLocationId };

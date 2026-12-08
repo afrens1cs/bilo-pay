@@ -2,7 +2,7 @@
 //   GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD
 //   GET /api/reports/export?format=csv|xlsx|pdf&from=…&to=…
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { getReport, ReportError } = require('../services/reports');
 const { toCsv, toXlsx, toPdf } = require('../services/reportExports');
@@ -11,7 +11,7 @@ const { audit, actorFrom } = require('../services/audit');
 const router = express.Router();
 const SCREEN_ROWS = 1000;
 
-router.get('/summary', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.get('/summary', queryRateLimit, verifyUserToken, async (req, res) => {
   try {
     const r = await getReport(req.user.uid, { from: req.query.from, to: req.query.to });
     return res.json({ success: true, ...r, payments: r.payments.slice(0, SCREEN_ROWS), paymentsShown: Math.min(SCREEN_ROWS, r.payments.length), paymentsTotal: r.payments.length });
@@ -28,7 +28,7 @@ const FORMATS = {
   pdf:  { type: 'application/pdf', ext: 'pdf', build: (r) => toPdf(r) },
 };
 
-router.get('/export', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.get('/export', queryRateLimit, verifyUserToken, async (req, res) => {
   const f = FORMATS[req.query.format];
   if (!f) return res.status(400).json({ success: false, error: 'Format must be csv, xlsx or pdf' });
   try {

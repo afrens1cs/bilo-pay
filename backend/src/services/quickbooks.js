@@ -1,7 +1,7 @@
 const axios = require('axios');
 const https = require('https');
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
+const getTokenRow = (businessId) => db.one('select * from quickbooks_tokens where business_id = $1', [businessId]);
 
 // Force IPv4 — Node 18+ tries IPv6 first which times out on some networks
 const ipv4Agent = new https.Agent({ family: 4 });
@@ -52,9 +52,9 @@ async function exchangeCodeForTokens(code, redirectUri) {
 }
 
 async function refreshAccessToken(businessId) {
-  const snap = await db.collection('quickbooks_tokens').doc(businessId).get();
-  if (!snap.exists) throw new Error(`No QB token for businessId=${businessId}`);
-  const { refreshToken, realmId } = snap.data();
+  const row = await getTokenRow(businessId);
+  if (!row) throw new Error(`No QB token for businessId=${businessId}`);
+  const { refreshToken, realmId } = row;
   const { clientId, clientSecret } = getClientCredentials();
   const res = await axios.post(QB_TOKEN_URL,
     new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }),
@@ -65,26 +65,25 @@ async function refreshAccessToken(businessId) {
 }
 
 async function storeTokens(businessId, tokens, realmId) {
-  await db.collection('quickbooks_tokens').doc(businessId).set({
+  await db.insert('quickbooks_tokens', {
     businessId, realmId,
     accessToken: tokens.access_token, refreshToken: tokens.refresh_token,
-    expiresAt: Date.now() + tokens.expires_in * 1000,
-    environment: getEnv(), updatedAt: FieldValue.serverTimestamp(),
-  });
+    expiresAt: new Date(Date.now() + tokens.expires_in * 1000),
+    environment: getEnv(), updatedAt: db.NOW,
+  }, { onConflict: 'businessId', returning: null });
 }
 
 async function getAccessToken(businessId) {
-  const snap = await db.collection('quickbooks_tokens').doc(businessId).get();
-  if (!snap.exists) throw new Error(`Business ${businessId} has not connected QuickBooks`);
-  const data = snap.data();
-  if (Date.now() > data.expiresAt - 60_000) return refreshAccessToken(businessId);
+  const data = await getTokenRow(businessId);
+  if (!data) throw new Error(`Business ${businessId} has not connected QuickBooks`);
+  if (Date.now() > data.expiresAt.getTime() - 60_000) return refreshAccessToken(businessId);
   return data.accessToken;
 }
 
 async function getRealmId(businessId) {
-  const snap = await db.collection('quickbooks_tokens').doc(businessId).get();
-  if (!snap.exists) throw new Error(`Business ${businessId} has not connected QuickBooks`);
-  return snap.data().realmId;
+  const data = await getTokenRow(businessId);
+  if (!data) throw new Error(`Business ${businessId} has not connected QuickBooks`);
+  return data.realmId;
 }
 
 // ── Line item → QB Product mapping ───────────────────────────────────────────

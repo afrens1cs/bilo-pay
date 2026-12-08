@@ -1,6 +1,5 @@
 const express = require('express');
 const { body, validationResult } = require('express-validator');
-const { FieldValue } = require('firebase-admin/firestore');
 
 const {
   createConnectedAccount,
@@ -10,8 +9,12 @@ const {
 } = require('../services/stripe');
 const { findOrCreateContact, updateContactPayment, createContactNote } = require('../services/ghl');
 const { getBusinessCredentials } = require('../services/daraja');
-const { db } = require('../config/firebase');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const db = require('../config/db');
+const { recordStripeIntent, recordStripeSuccess, recordStripeFailure, fromMinor } = require('../services/stripePayments');
+const { auditEvent } = require('../services/audit');
+const { sendPaymentReceiptEmail } = require('../services/email');
+const { maskPhone } = require('../lib/phone');
+const { verifyUserToken } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -26,7 +29,7 @@ function validationErrors(req, res) {
 // POST /api/stripe/connect — create Stripe Express account + return onboarding URL
 router.post(
   '/connect',
-  verifyFirebaseToken,
+  verifyUserToken,
   [
     body('businessId').isString().notEmpty().withMessage('businessId is required'),
     body('email').isEmail().withMessage('Valid email is required'),
@@ -101,33 +104,25 @@ router.post(
         }
       );
 
-      await db.collection('stripe_transactions').doc(intent.id).set({
-        paymentIntentId: intent.id,
+      await recordStripeIntent({
+        intentId: intent.id,
         businessId,
-        amount: parseInt(amount, 10),
-        currency: currency.toLowerCase(),
-        status: 'pending',
+        amountMinor: parseInt(amount, 10),
+        currency,
         stripeAccountId: biz.stripeAccountId,
         ghlLocationId: biz.ghlLocationId || null,
-        customerPhone: customerPhone || null,
-        customerEmail: customerEmail || null,
-        description: description || null,
-        ghlContactId: null,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
+        customerPhone,
+        customerEmail,
+        description,
       });
 
-      await db.collection('mpesa_audit_log').add({
-        event: 'card_payment_initiated',
+      await auditEvent(businessId, 'card_payment_initiated', {
         paymentIntentId: intent.id,
-        businessId,
         method: 'card',
         amount: parseInt(amount, 10),
         currency: currency.toLowerCase(),
-        phone: customerPhone || null,
-        timestamp: FieldValue.serverTimestamp(),
-        success: true,
-      });
+        phone: customerPhone ? maskPhone(String(customerPhone)) : null,
+      }, { success: true });
 
       return res.json({
         success: true,
@@ -172,24 +167,38 @@ router.post('/webhook', async (req, res) => {
         const intent = event.data.object;
         const { businessId, customerPhone } = intent.metadata;
 
-        await db.collection('stripe_transactions').doc(intent.id).update({
-          status: 'succeeded',
-          completedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        // Stripe resends webhooks: only the first delivery records and syncs.
+        if (!(await recordStripeSuccess(intent))) {
+          console.log(`[Stripe Webhook] payment_intent.succeeded: ${intent.id} already recorded`);
+          return;
+        }
 
-        await db.collection('mpesa_audit_log').add({
-          event: 'card_payment_succeeded',
+        await auditEvent(businessId, 'card_payment_succeeded', {
           paymentIntentId: intent.id,
-          businessId: businessId || null,
           method: 'card',
           amount: intent.amount,
           currency: intent.currency,
-          timestamp: FieldValue.serverTimestamp(),
-          success: true,
-        });
+        }, { success: true });
 
         console.log(`[Stripe Webhook] payment_intent.succeeded: ${intent.id} ${intent.amount} ${intent.currency}`);
+
+        const receiptTo = intent.metadata?.customerEmail || intent.receipt_email || null;
+        if (businessId && receiptTo) {
+          try {
+            const biz = await getBusinessCredentials(businessId);
+            if (biz) {
+              await sendPaymentReceiptEmail({
+                biz, to: receiptTo,
+                amountPaid: fromMinor(intent.amount_received ?? intent.amount, intent.currency),
+                currency: String(intent.currency || 'kes').toUpperCase(),
+                receiptNumber: intent.id, paymentMethod: 'Card (Stripe)',
+                description: intent.metadata?.description || null,
+              });
+            }
+          } catch (mailErr) {
+            console.error(`[Stripe Webhook] Receipt email failed (non-fatal): ${mailErr.message}`);
+          }
+        }
 
         if (businessId && customerPhone) {
           const biz = await getBusinessCredentials(businessId);
@@ -200,11 +209,11 @@ router.post('/webhook', async (req, res) => {
             });
 
             if (contactId) {
-              await db.collection('stripe_transactions').doc(intent.id).update({ ghlContactId: contactId });
+              await db.update('transactions', { id: intent.id }, { ghlContactId: contactId }, { returning: null });
 
               await updateContactPayment({
                 contactId,
-                amount: intent.amount,
+                amount: fromMinor(intent.amount_received ?? intent.amount, intent.currency),
                 accountRef: intent.id,
                 receiptNumber: intent.id,
                 locationId: biz.ghlLocationId,
@@ -213,7 +222,7 @@ router.post('/webhook', async (req, res) => {
 
               await createContactNote({
                 contactId,
-                body: `Card payment received\nAmount: ${intent.currency.toUpperCase()} ${intent.amount}\nPayment Intent: ${intent.id}\nDate: ${new Date().toISOString()}`,
+                body: `Card payment received\nAmount: ${intent.currency.toUpperCase()} ${fromMinor(intent.amount_received ?? intent.amount, intent.currency)}\nPayment Intent: ${intent.id}\nDate: ${new Date().toISOString()}`,
               });
             }
           }
@@ -223,23 +232,15 @@ router.post('/webhook', async (req, res) => {
         const { businessId } = intent.metadata;
         const failureMessage = intent.last_payment_error?.message || 'Payment failed';
 
-        await db.collection('stripe_transactions').doc(intent.id).update({
-          status: 'failed',
-          failureMessage,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        await recordStripeFailure(intent, failureMessage);
 
-        await db.collection('mpesa_audit_log').add({
-          event: 'card_payment_failed',
+        await auditEvent(businessId, 'card_payment_failed', {
           paymentIntentId: intent.id,
-          businessId: businessId || null,
           method: 'card',
           amount: intent.amount,
           currency: intent.currency,
           failureMessage,
-          timestamp: FieldValue.serverTimestamp(),
-          success: false,
-        });
+        }, { success: false });
 
         console.log(`[Stripe Webhook] payment_intent.payment_failed: ${intent.id} — ${failureMessage}`);
       } else {

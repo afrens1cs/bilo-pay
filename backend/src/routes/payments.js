@@ -1,6 +1,6 @@
 // Merchant actions on individual payment attempts (dashboard, signed in).
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
 const { retryPayment, RetryError } = require('../services/paymentRetry');
 const { actorFrom } = require('../services/audit');
@@ -10,7 +10,7 @@ const router = express.Router();
 // POST /api/payments/:checkoutRequestId/retry
 // Re-sends the M-Pesa prompt for a failed or timed-out payment of the
 // signed-in business. Creates a new, linked attempt.
-router.post('/:checkoutRequestId/retry', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.post('/:checkoutRequestId/retry', queryRateLimit, verifyUserToken, async (req, res) => {
   const { checkoutRequestId } = req.params;
   if (!/^[A-Za-z0-9_-]{5,100}$/.test(checkoutRequestId)) {
     return res.status(400).json({ success: false, error: 'Invalid payment id' });

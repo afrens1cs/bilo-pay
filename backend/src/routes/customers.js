@@ -1,17 +1,17 @@
-// Customers (dashboard, signed in). The list is read straight from Firestore
-// by the dashboard (users/{uid}/customers); these endpoints add the detail view
+// Customers (dashboard, signed in). The list is read straight from the
+// customers table by the dashboard; these endpoints add the detail view
 // and reminder preferences.
 const express = require('express');
-const { verifyFirebaseToken } = require('../middleware/auth');
+const { verifyUserToken } = require('../middleware/auth');
 const { queryRateLimit } = require('../middleware/rateLimiter');
-const { getCustomerDetail, customerRef } = require('../services/customers');
+const { getCustomerDetail, getCustomer } = require('../services/customers');
 const { setOptOut } = require('../services/optOut');
 const { audit, actorFrom } = require('../services/audit');
 
 const router = express.Router();
 const ID = /^[a-f0-9]{24}$/;
 
-router.get('/:customerId', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.get('/:customerId', queryRateLimit, verifyUserToken, async (req, res) => {
   if (!ID.test(req.params.customerId)) return res.status(400).json({ success: false, error: 'Invalid customer id' });
   try {
     const detail = await getCustomerDetail(req.user.uid, req.params.customerId);
@@ -24,14 +24,14 @@ router.get('/:customerId', queryRateLimit, verifyFirebaseToken, async (req, res)
 });
 
 // PUT /api/customers/:id/preferences  { emailOptOut?, smsOptOut? }
-router.put('/:customerId/preferences', queryRateLimit, verifyFirebaseToken, async (req, res) => {
+router.put('/:customerId/preferences', queryRateLimit, verifyUserToken, async (req, res) => {
   const { customerId } = req.params;
   if (!ID.test(customerId)) return res.status(400).json({ success: false, error: 'Invalid customer id' });
   const body = req.body || {};
   const changes = ['email', 'sms'].filter((ch) => typeof body[`${ch}OptOut`] === 'boolean');
   if (!changes.length) return res.status(400).json({ success: false, error: 'Nothing to change' });
   try {
-    if (!(await customerRef(req.user.uid, customerId).get()).exists) return res.status(404).json({ success: false, error: 'Customer not found' });
+    if (!(await getCustomer(req.user.uid, customerId))) return res.status(404).json({ success: false, error: 'Customer not found' });
     for (const ch of changes) {
       await setOptOut({ businessId: req.user.uid, customerId, channel: ch, optedOut: body[`${ch}OptOut`], source: 'merchant' });
     }

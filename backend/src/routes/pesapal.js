@@ -2,10 +2,11 @@ const express = require('express');
 const { submitOrder, getTransactionStatus, makeMerchantRef, parseInvoiceId } = require('../services/pesapal');
 const { getInvoice, markInvoicePaid, checkPaymentAmount } = require('../services/invoices');
 const { getBusinessCredentials }            = require('../services/daraja');
-const { sendReceiptEmail }                  = require('../services/email');
+const { sendReceiptEmail, sendPaymentReceiptEmail } = require('../services/email');
 const { syncQB } = require('../services/qbSync');
 const { cardPaymentsAllowed } = require('../lib/paymentMethods');
 const { receiptDocId } = require('../lib/money');
+const { recordPesapalOrder, recordPesapalOutcome } = require('../services/pesapalPayments');
 
 const router   = express.Router();
 const BASE_URL = process.env.APP_BASE_URL || 'http://localhost:3001';
@@ -22,20 +23,13 @@ function pesapalErr(e) {
 
 async function processPayment(merchantRef, trackingId) {
   const invoiceId = parseInvoiceId(merchantRef);
-  if (!invoiceId) {
-    console.log(`[Pesapal] Generic payment — merchantRef=${merchantRef}`);
-    return;
-  }
 
-  const invoice = await getInvoice(invoiceId);
-  if (!invoice) { console.error(`[Pesapal] Invoice ${invoiceId} not found`); return; }
-  if (invoice.status === 'paid') {
-    console.log(`[Pesapal] Invoice ${invoice.invoiceNumber} already paid — skipping`);
-    return;
-  }
-
+  // Every outcome lands in `transactions` first (generic payments included),
+  // whatever happens to the invoice below.
   const status = await getTransactionStatus(trackingId);
-  if (status.payment_status_description !== 'Completed') {
+  const { outcome, changed, row } = await recordPesapalOutcome({ trackingId, merchantRef, invoiceId, status });
+
+  if (outcome !== 'success') {
     // status_code: 0=INVALID (no completed payment on Pesapal's side), 2=FAILED, 3=REVERSED.
     // Log the full picture so we can tell an abandoned checkout from a real failure.
     console.log(
@@ -44,6 +38,32 @@ async function processPayment(merchantRef, trackingId) {
       `method="${status.payment_method || '-'}" amount=${status.amount} ` +
       `desc="${status.description || ''}" msg="${status.message || ''}"`
     );
+    return;
+  }
+
+  if (!invoiceId) {
+    console.log(`[Pesapal] Generic payment recorded — ${trackingId} merchantRef=${merchantRef}`);
+    // Receipt to the payer, once (IPN and the browser callback both get here).
+    if (changed && row?.customerEmail) {
+      try {
+        const biz = await getBusinessCredentials(row.businessId);
+        if (biz) {
+          await sendPaymentReceiptEmail({
+            biz, to: row.customerEmail, payerName: row.customerName || null,
+            amountPaid: Number(status.amount), currency: status.currency || 'KES',
+            receiptNumber: `PSP-${status.confirmation_code || trackingId}`,
+            paymentMethod: 'Card / bank transfer (Pesapal)', description: row.accountRef || null,
+          });
+        }
+      } catch (e) { console.error(`[Pesapal] Receipt email failed: ${pesapalErr(e)}`); }
+    }
+    return;
+  }
+
+  const invoice = await getInvoice(invoiceId);
+  if (!invoice) { console.error(`[Pesapal] Invoice ${invoiceId} not found`); return; }
+  if (invoice.status === 'paid') {
+    console.log(`[Pesapal] Invoice ${invoice.invoiceNumber} already paid — skipping`);
     return;
   }
 
@@ -81,7 +101,7 @@ async function processPayment(merchantRef, trackingId) {
         currency:      invoice.currency || 'KES',
         receiptNumber,
         paymentMethod: 'Card/Bank Transfer (Pesapal)',
-        markPath:      `invoices/${invoiceId}/payments/${receiptDocId(`pesapal_${trackingId}`)}`,
+        mark:          { table: 'invoice_payments', invoiceId, id: receiptDocId(`pesapal_${trackingId}`) },
       });
     }
   }
@@ -123,6 +143,12 @@ router.post('/initiate', async (req, res) => {
       parentName,
       parentEmail,
       parentPhone,
+    });
+
+    // Saved before the customer is sent to Pesapal, so every checkout is on record.
+    await recordPesapalOrder({
+      trackingId: result.orderTrackingId, merchantRef, businessId, invoiceId,
+      amount, description, parentName, parentEmail, parentPhone,
     });
 
     return res.json({ success: true, redirectUrl: result.redirectUrl, orderTrackingId: result.orderTrackingId });

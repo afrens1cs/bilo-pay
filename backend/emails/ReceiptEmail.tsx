@@ -13,14 +13,15 @@ export type ReceiptEmailProps = {
   paidAt: Date | string;
   mpesaReceiptNo: string;
   referenceLabel?: string;     // overrides the receipt-number label (e.g. 'Payment reference')
-  invoiceNo: string;
+  invoiceNo?: string | null;   // absent for a payment with no invoice
   paidBy?: string | null;
+  description?: string | null; // what a no-invoice payment was for
   forLabel?: string;
   forValue?: string | null;
   paymentMethod?: string;
-  totalInvoiceAmount: number;
-  items: { description: string; amount: number }[];
-  balanceDue: number;
+  totalInvoiceAmount?: number;
+  items?: { description: string; amount: number }[];
+  balanceDue?: number;
   kraPin?: string | null;
   logoUrl?: string;
   receiptUrl?: string | null;   // printable receipt page (kept from the previous email)
@@ -28,32 +29,37 @@ export type ReceiptEmailProps = {
 
 export function ReceiptEmail(p: ReceiptEmailProps) {
   const currency = p.currency || 'KES';
+  const invoiceNo = cleanText(p.invoiceNo);
   const balance = Math.max(0, Number(p.balanceDue) || 0);
   const paidInFull = balance <= 0;
+  const description = cleanText(p.description);
   const kraPin = cleanText(p.kraPin);
   const forValue = cleanText(p.forValue);
 
   return (
     <EmailShell title={`Payment receipt ${p.mpesaReceiptNo}`} logoUrl={p.logoUrl}
-      preheader={`Payment received: ${formatMoney(p.amount, currency)} for invoice ${p.invoiceNo}`}>
+      preheader={`Payment received: ${formatMoney(p.amount, currency)}${invoiceNo ? ` for invoice ${invoiceNo}` : ''}`}>
       <Header eyebrow="Official payment receipt" title={p.businessName} subtitle={joinParts([p.businessAddress, p.businessPhone])}>
         <BigAmount label="Amount paid" amount={p.amount} currency={currency} />
-        <Pill>{paidInFull ? '✓ Paid in full' : `Partial payment · ${formatMoney(balance, currency)} left`}</Pill>
+        <Pill>{!invoiceNo ? '✓ Payment received' : paidInFull ? '✓ Paid in full' : `Partial payment · ${formatMoney(balance, currency)} left`}</Pill>
         <Text style={{ margin: '14px 0 0', fontSize: 13, lineHeight: '20px', color: C.onDark }}>{formatDateTime(p.paidAt)}</Text>
       </Header>
 
       <DetailRows rows={[
         { label: p.referenceLabel || (p.paymentMethod && !/m-?pesa/i.test(p.paymentMethod) ? 'Payment reference' : 'M-Pesa receipt no.'), value: p.mpesaReceiptNo, mono: true },
-        { label: 'Invoice no.', value: p.invoiceNo, mono: true },
+        invoiceNo && { label: 'Invoice no.', value: invoiceNo, mono: true },
+        !invoiceNo && description && { label: 'Payment for', value: description },
         cleanText(p.paidBy) && { label: 'Paid by', value: cleanText(p.paidBy) },
         forValue && { label: cleanText(p.forLabel) || 'For', value: forValue },
         { label: 'Payment method', value: cleanText(p.paymentMethod) || 'M-Pesa' },
-        { label: 'Total invoice amount', value: formatMoney(p.totalInvoiceAmount, currency) },
+        invoiceNo && { label: 'Total invoice amount', value: formatMoney(p.totalInvoiceAmount ?? 0, currency) },
       ]} />
 
-      <ItemsBox title="Fee breakdown"
-        items={(p.items || []).map((it) => ({ description: it.description, amount: formatMoney(it.amount, currency) }))}
-        total={{ label: 'Balance due', value: formatMoney(balance, currency), color: paidInFull ? C.success : C.pendingFg }} />
+      {invoiceNo ? (
+        <ItemsBox title="Fee breakdown"
+          items={(p.items || []).map((it) => ({ description: it.description, amount: formatMoney(it.amount, currency) }))}
+          total={{ label: 'Balance due', value: formatMoney(balance, currency), color: paidInFull ? C.success : C.pendingFg }} />
+      ) : null}
 
       {p.receiptUrl ? (
         <Section className="px" style={{ padding: '0 40px 32px' }}>
@@ -99,6 +105,7 @@ ReceiptEmail.PreviewVariants = {
   partial: { amount: 14700, balanceDue: 10000 },
   card: { paymentMethod: 'Card (Pesapal)', mpesaReceiptNo: 'a1b2c3d4-5e6f-4789-9abc-def012345678' },
   minimal: { businessAddress: null, businessPhone: 'null', kraPin: 'Null', forValue: null, paidBy: null, receiptUrl: null },
+  noInvoice: { invoiceNo: null, items: [], totalInvoiceAmount: undefined, balanceDue: 0, forValue: null, description: 'Term 1 fees', receiptUrl: null },
 } as Record<string, Partial<ReceiptEmailProps>>;
 
 export default ReceiptEmail;

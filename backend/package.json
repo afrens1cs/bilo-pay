@@ -11,6 +11,8 @@
     "start:local": "node src/server.js",
     "test": "node --test test/unit/*.test.js",
     "test:integration": "firebase emulators:exec --only firestore --project demo-bilohub \"node --test --test-concurrency=1 test/integration/*.test.js test/rules/*.test.js\"",
+    "test:pg": "bash scripts/test-pg.sh",
+    "pretest:pg": "npm run build:emails --silent",
     "test:all": "npm test && npm run test:integration",
     "reconcile": "node src/scripts/reconcile.js",
     "qb:backfill": "node src/scripts/qbBackfill.js",
@@ -25,8 +27,10 @@
     "pretest": "npm run build:emails --silent",
     "pretest:integration": "npm run build:emails --silent",
     "email:test": "npm run build:emails --silent && node scripts/send-test-emails.js",
-    "migrate": "node scripts/migrate.js",
-    "reconcile:stk": "node src/scripts/reconcileStk.js"
+    "rotate-keys": "node scripts/rotate-keys.js",
+    "reconcile:stk": "node src/scripts/reconcileStk.js",
+    "import:firestore": "node scripts/firestore-to-supabase.js",
+    "import:auth": "node scripts/firebase-auth-to-supabase.js"
   },
   "engines": {
     "node": "20.x"
@@ -45,9 +49,11 @@
     "express-rate-limit": "^8.5.1",
     "express-validator": "^7.3.2",
     "firebase-admin": "^13.8.0",
+    "jose": "^5.10.0",
     "node-cache": "^5.1.2",
     "node-cron": "^4.2.1",
     "pdfkit": "^0.18.0",
+    "pg": "^8.23.1",
     "qrcode-generator": "1.4.4",
     "react": "19.1.10",
     "react-dom": "19.1.10",

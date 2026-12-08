@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { getIdToken } from 'firebase/auth';
+import { getIdToken } from '@/lib/supabase';
 import { readJson } from '@/lib/api';
 
 const API_URL = process.env.NEXT_PUBLIC_PAYMENT_BASE_URL || '';

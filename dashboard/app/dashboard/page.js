@@ -1,10 +1,8 @@
 'use client';
 import { useEffect, useState, useCallback, useRef, useId } from 'react';
 import { useRouter } from 'next/navigation';
-import { signOut, onAuthStateChanged, getIdToken } from 'firebase/auth';
-import { doc, getDoc, updateDoc, collection, query, where, limit, getDocs, onSnapshot, serverTimestamp } from 'firebase/firestore';
-import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { auth, db, storage } from '@/lib/firebase';
+import { supabase, onAuthChange, signOut, getIdToken, updateBusiness } from '@/lib/supabase';
+import { fetchCustomers, fetchInvoices, watchInvoices, watchReminders, watchTransactions } from '@/lib/data';
 import { apiFetch, readJson, saveMpesaSettings } from '@/lib/api';
 import {
   FiFileText, FiSearch, FiChevronDown,
@@ -75,12 +73,11 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
-    return onAuthStateChanged(auth, async (u) => {
-      if (!u) { router.replace('/login'); return; }
-      setUser(u);
-      const bizSnap = await getDoc(doc(db, 'users', u.uid));
-      if (!bizSnap.exists() || !bizSnap.data()?.isActive) { router.replace('/onboarding'); return; }
-      setBiz(bizSnap.data());
+    return onAuthChange((session) => {
+      if (!session) { router.replace('/login'); return; }
+      if (!session.biz?.isActive) { router.replace('/onboarding'); return; }
+      setUser(session.user);
+      setBiz(session.biz);
       setLoading(false);
     });
   }, [router]);
@@ -90,16 +87,13 @@ export default function DashboardPage() {
   // the backend stats use, so the hero card and charts always agree.
   useEffect(() => {
     if (!user) return undefined;
-    const q = query(collection(db, 'users', user.uid, 'transactions'), limit(20));
-    return onSnapshot(q, (snap) => {
-      const sorted = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        .filter((t) => t.status !== 'duplicate') // C2B copy of an STK payment: counted once
-        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-      setTxns(sorted);
+    return watchTransactions(user.uid, (rows) => {
+      // Newest first from the query. A C2B copy of an STK payment is counted once.
+      setTxns(rows.filter((t) => t.status !== 'duplicate'));
     }, () => setTxns([]));
   }, [user]);
 
-  const handleSignOut = () => signOut(auth).then(() => router.replace('/login'));
+  const handleSignOut = () => signOut().then(() => router.replace('/login'));
 
   if (loading) return (
     <div className="min-h-screen flex items-center justify-center bg-cream" role="status" aria-label="Loading">
@@ -203,31 +197,21 @@ function InvoicesTab({ user, showToast, action }) {
   const loadInvoices = useCallback(async () => {
     if (!user) return;
     try {
-      const q    = query(collection(db, 'invoices'), where('businessId', '==', user.uid), limit(200));
-      const snap = await getDocs(q);
-      const sorted = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-      setInvoices(sorted);
+      setInvoices(await fetchInvoices(user.uid));
     } catch (e) { setError(e.message); }
   }, [user]);
 
   // Real-time listener — auto-updates when a payment marks an invoice paid
   useEffect(() => {
-    if (!user) return;
-    const q = query(collection(db, 'invoices'), where('businessId', '==', user.uid), limit(200));
-    const unsub = onSnapshot(q,
-      (snap) => {
-        const sorted = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-        setInvoices(sorted);
+    if (!user) return undefined;
+    return watchInvoices(user.uid,
+      (rows) => {
+        setInvoices(rows); // newest first from the query
         setError(null);
         setLoading(false);
       },
       (e) => { setError(e.message); setLoading(false); }
     );
-    return () => unsub();
   }, [user]);
 
   // Close new-menu on outside click
@@ -509,8 +493,8 @@ function InvoicesTab({ user, showToast, action }) {
                 <div>
                   <p className="font-mono text-lg text-ink">{selectedInv.invoiceNumber}</p>
                   <p className="text-xs text-muted mt-0.5">
-                    {selectedInv.createdAt?.toDate
-                      ? selectedInv.createdAt.toDate().toLocaleDateString('en-KE', { day: 'numeric', month: 'long', year: 'numeric' })
+                    {selectedInv.createdAt
+                      ? new Date(selectedInv.createdAt).toLocaleDateString('en-KE', { day: 'numeric', month: 'long', year: 'numeric' })
                       : 'Date unknown'}
                   </p>
                 </div>
@@ -714,9 +698,7 @@ function InvoicesTab({ user, showToast, action }) {
 function ReminderLog({ invoiceId }) {
   const [rows, setRows] = useState([]);
   useEffect(() => {
-    const q = query(collection(db, 'invoices', invoiceId, 'reminders'), limit(20));
-    return onSnapshot(q, (snap) => setRows(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0))), () => setRows([]));
+    return watchReminders(invoiceId, setRows, () => setRows([])); // newest first
   }, [invoiceId]);
   if (!rows.length) return null;
   const label = { sent: 'Sent', skipped: 'Not sent', failed: 'Failed', sending: 'Sending' };
@@ -755,8 +737,8 @@ function CreateInvoiceModal({ user, onClose, onCreated }) {
 
   // Existing customers, to fill in their details by name.
   useEffect(() => {
-    getDocs(query(collection(db, 'users', user.uid, 'customers'), limit(1000)))
-      .then((snap) => setCustomers(snap.docs.map((d) => d.data()).filter((c) => c.name)))
+    fetchCustomers(user.uid)
+      .then((rows) => setCustomers(rows.filter((c) => c.name)))
       .catch(() => {});
   }, [user]);
 
@@ -1443,11 +1425,14 @@ function ProfileSection({ user, biz, onBizUpdate }) {
     setUploading(true); setUploadErr('');
     try {
       const compressed = await resizeLogo(file, 500, 250, 0.85);
-      const sRef = storageRef(storage, `logos/${user.uid}/logo.webp`);
-      await uploadBytes(sRef, compressed, { contentType: 'image/webp' });
-      const url = await getDownloadURL(sRef);
+      const path = `${user.uid}/logo.webp`;
+      const { error: upErr } = await supabase().storage.from('logos')
+        .upload(path, compressed, { contentType: 'image/webp', upsert: true });
+      if (upErr) throw upErr;
+      // Same path every time: the ?v= makes browsers and the CDN fetch the new image.
+      const url = `${supabase().storage.from('logos').getPublicUrl(path).data.publicUrl}?v=${Date.now()}`;
       // Persist immediately so the logo survives a page reload
-      await updateDoc(doc(db, 'users', user.uid), { logoUrl: url, updatedAt: serverTimestamp() });
+      await updateBusiness(user.uid, { logoUrl: url });
       setForm((f) => ({ ...f, logoUrl: url }));
       onBizUpdate?.((prev) => ({ ...prev, logoUrl: url }));
     } catch (err) { setUploadErr('Upload failed: ' + err.message); }
@@ -1470,9 +1455,8 @@ function ProfileSection({ user, biz, onBizUpdate }) {
         kraPin:        form.kraPin.trim()  || null,
         logoUrl:       form.logoUrl.trim() || null,
         invoiceLayout: form.invoiceLayout  || 'modern',
-        updatedAt: serverTimestamp(),
       };
-      await updateDoc(doc(db, 'users', user.uid), updates);
+      await updateBusiness(user.uid, updates);
       onBizUpdate?.((prev) => ({ ...prev, ...updates }));
       setMsg({ ok: true, text: 'Saved successfully' });
     } catch (err) { setMsg({ ok: false, text: err.message }); }
@@ -1627,11 +1611,10 @@ function EmailConfigSection({ user, biz }) {
   async function save() {
     setSaving(true); setMsg(null);
     try {
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateBusiness(user.uid, {
         emailFromName: form.emailFromName.trim() || null,
         replyToEmail:  form.replyToEmail.trim()  || null,
         email:         form.replyToEmail.trim()  || null,
-        updatedAt: serverTimestamp(),
       });
       setMsg({ ok: true, text: 'Saved' });
     } catch (err) { setMsg({ ok: false, text: err.message }); }
@@ -1689,10 +1672,9 @@ function PaymentOptions({ user, biz }) {
   async function save() {
     setSaving(true); setMsg(null);
     try {
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateBusiness(user.uid, {
         allowPartialPayments:  allow,
         minimumPartialPayment: allow && Number(min) > 0 ? Number(min) : null,
-        updatedAt: serverTimestamp(),
       });
       setMsg({ ok: true, text: 'Saved' });
     } catch (err) { setMsg({ ok: false, text: err.message }); }
@@ -1751,7 +1733,7 @@ function CardPaymentsOption({ user, biz }) {
   async function save(next) {
     setSaving(true); setMsg(null);
     try {
-      await updateDoc(doc(db, 'users', user.uid), { cardPaymentsEnabled: next, updatedAt: serverTimestamp() });
+      await updateBusiness(user.uid, { cardPaymentsEnabled: next });
       setEnabled(next);
       setMsg({ ok: true, text: next ? 'Card payments are on' : 'Card payments are off' });
     } catch (err) { setMsg({ ok: false, text: err.message }); }
@@ -1811,9 +1793,8 @@ function PaymentSection({ user, biz }) {
         accountNumber: form.accountNumber.trim() || null,
         storeNumber:   form.storeNumber.trim() || null,
       });
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateBusiness(user.uid, {
         ghlLocationId: form.ghlLocationId.trim() || null,
-        updatedAt: serverTimestamp(),
       });
       setPasskeySaved(true);
       setForm((f) => ({ ...f, passkey: '' }));

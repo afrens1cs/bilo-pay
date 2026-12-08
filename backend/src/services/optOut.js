@@ -4,11 +4,9 @@
 // receipts the customer asked for still arrive.
 
 const crypto = require('crypto');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { hashId } = require('../lib/secretBox');
 const { normalizeKePhone } = require('../lib/phone');
-const { customerRef } = require('./customers');
 
 const CHANNELS = ['email', 'sms'];
 
@@ -34,19 +32,28 @@ function readToken(token) {
 }
 
 // Account-wide SMS opt-out (our one sender ID), keyed by a hash of the number.
-const smsOptOutRef = (phone) => db.collection('sms_optouts')
-  .doc(crypto.createHash('sha256').update(String(normalizeKePhone(phone) || phone)).digest('hex').slice(0, 32));
+const smsOptOutId = (phone) => crypto.createHash('sha256').update(String(normalizeKePhone(phone) || phone)).digest('hex').slice(0, 32);
+
+async function recordSmsOptOut(phone, { source, senderId = null }) {
+  await db.insert('sms_optouts', { phoneHash: smsOptOutId(phone), source, senderId },
+    { onConflict: 'phoneHash', returning: null });
+}
+
+async function isSmsOptedOut(phone) {
+  return !!(await db.one('select 1 from sms_optouts where phone_hash = $1', [smsOptOutId(phone)]));
+}
 
 // Sets a customer's reminder preference for a channel.
 async function setOptOut({ businessId, customerId, channel, optedOut, source }) {
   if (!CHANNELS.includes(channel)) throw new Error('Unknown channel');
   const field = channel === 'email' ? 'emailOptOut' : 'smsOptOut';
-  await customerRef(businessId, customerId).set({
+  // Upsert: a link can arrive before the customer's totals were ever computed.
+  await db.insert('customers', {
+    businessId, id: customerId,
     [field]: !!optedOut,
-    [`${field}At`]: optedOut ? FieldValue.serverTimestamp() : null,
+    [`${field}At`]: optedOut ? new Date() : null,
     [`${field}Source`]: optedOut ? source : null,
-    updatedAt: FieldValue.serverTimestamp(),
-  }, { merge: true });
+  }, { onConflict: ['businessId', 'id'], returning: null });
 }
 
 // True if this customer has turned off reminders on this channel.
@@ -55,4 +62,4 @@ function isOptedOut(customer, channel) {
   return channel === 'email' ? !!customer.emailOptOut : !!customer.smsOptOut;
 }
 
-module.exports = { makeToken, readToken, setOptOut, isOptedOut, smsOptOutRef, CHANNELS };
+module.exports = { makeToken, readToken, setOptOut, isOptedOut, recordSmsOptOut, isSmsOptedOut, CHANNELS };

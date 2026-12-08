@@ -113,7 +113,7 @@ function makeMerchantRef(invoiceId, businessId) {
   return invoiceId ? `inv-${invoiceId}-${ts}` : `gen-${businessId}-${ts}`;
 }
 
-// Returns the Firestore invoiceId, or null for generic payments
+// Returns the invoice id, or null for generic payments
 function parseInvoiceId(merchantRef) {
   if (!merchantRef || !merchantRef.startsWith('inv-')) return null;
   return merchantRef.split('-')[1] || null;

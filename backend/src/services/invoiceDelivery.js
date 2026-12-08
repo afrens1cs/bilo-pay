@@ -2,8 +2,7 @@
 // syncs QuickBooks. Fire-and-forget: failures are logged and recorded on the
 // invoice (`delivery`), never thrown to the caller.
 
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { sendInvoiceEmail } = require('./email');
 const { generateInvoicePdf } = require('./pdf');
 const { sendSms } = require('./sms');
@@ -21,11 +20,12 @@ function invoiceSmsText({ bizName, invoice }) {
 }
 
 async function record(invoiceId, channel, ok, error) {
-  await db.collection('invoices').doc(invoiceId).update({
-    [`delivery.${channel}`]: ok
-      ? { status: 'sent', at: FieldValue.serverTimestamp() }
-      : { status: 'failed', at: FieldValue.serverTimestamp(), error: String(error || '').slice(0, 200) },
-  }).catch(() => {});
+  const at = new Date().toISOString();
+  const entry = ok ? { status: 'sent', at } : { status: 'failed', at, error: String(error || '').slice(0, 200) };
+  await db.query(
+    `update invoices set delivery = jsonb_set(coalesce(delivery, '{}'::jsonb), array[$2::text], $3::jsonb) where id = $1`,
+    [invoiceId, channel, JSON.stringify(entry)],
+  ).catch(() => {});
 }
 
 // channels: { email: bool, sms: bool }. qb: also create it in QuickBooks.

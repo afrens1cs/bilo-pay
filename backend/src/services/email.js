@@ -14,7 +14,16 @@ function parseFrom(from) {
 
 // Drop-in replacement for transporter.sendMail — same { from, replyTo, to,
 // subject, html, text, attachments } shape, delivered over HTTPS via Brevo.
+class EmailNotConfiguredError extends Error {
+  constructor() { super('Email sending isn’t configured (BREVO_API_KEY missing)'); this.code = 'email_not_configured'; }
+}
+
+const emailEnabled = () => !!BREVO_API_KEY && !!BREVO_SENDER_EMAIL;
+
 async function sendMail({ from, replyTo, to, subject, html, text, attachments, headers }) {
+  if (!emailEnabled()) throw new EmailNotConfiguredError();
+  if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(to).trim())) throw new Error(`Invalid recipient email: ${to || '(none)'}`);
+  to = String(to).trim();
   const parsed = parseFrom(from);
   const payload = {
     sender:  { email: BREVO_SENDER_EMAIL, name: parsed.name || 'BiloPay' },
@@ -33,10 +42,16 @@ async function sendMail({ from, replyTo, to, subject, html, text, attachments, h
       content: (Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content)).toString('base64'),
     }));
   }
-  await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
-    headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
-    timeout: 20000,
-  });
+  try {
+    await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
+      headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
+      timeout: 20000,
+    });
+  } catch (e) {
+    // Surface Brevo's own reason (unverified sender, bad address, quota...).
+    const why = e.response?.data?.message || e.response?.data?.code || e.message;
+    throw new Error(`Brevo rejected email to ${to}: ${why}`);
+  }
 }
 
 function formatKES(amount) {
@@ -88,10 +103,7 @@ function validDate(v) {
 // ── Invoice email ─────────────────────────────────────────────────────────────
 
 async function sendInvoiceEmail({ biz, invoice, paymentUrl, pdfBuffer, updated = false }) {
-  if (!BREVO_API_KEY) {
-    console.warn('[Email] BREVO_API_KEY not set — skipping');
-    return;
-  }
+  if (!emailEnabled()) throw new EmailNotConfiguredError();
   const { html, text } = await renderTemplate('invoice', {
     businessName:    biz.name || 'Your School',
     businessAddress: biz.address,
@@ -133,11 +145,9 @@ async function sendInvoiceEmail({ biz, invoice, paymentUrl, pdfBuffer, updated =
 
 // ── Receipt email ─────────────────────────────────────────────────────────────
 
-async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, receiptUrl, paymentMethod = 'M-Pesa', paidAt = new Date(), referenceLabel }) {
-  if (!BREVO_API_KEY) {
-    console.warn('[Email] BREVO_API_KEY not set — skipping receipt');
-    return;
-  }
+async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, receiptUrl, paymentMethod = 'M-Pesa', paidAt = new Date(), referenceLabel, to = null }) {
+  const recipient = to || invoice.parentEmail;
+  if (!emailEnabled()) throw new EmailNotConfiguredError();
   const { html, text } = await renderTemplate('receipt', {
     businessName:       biz.name || 'Your School',
     businessAddress:    biz.address,
@@ -162,19 +172,51 @@ async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, recei
   await sendMail({
     from:    `"${biz.name} via BiloPay" <${process.env.GMAIL_USER}>`,
     replyTo: biz.replyToEmail || biz.email || process.env.GMAIL_USER,
-    to:      invoice.parentEmail,
+    to:      recipient,
     subject: `Payment confirmed — ${formatKES(amountPaid).replace(/ /g, ' ')} received · Receipt ${receiptNumber}`,
     html,
     text,
   });
-  console.log(`[Email] Receipt ${receiptNumber} sent to ${invoice.parentEmail}`);
+  console.log(`[Email] Receipt ${receiptNumber} sent to ${recipient}`);
+}
+
+// ── Receipt for a payment with no invoice ─────────────────────────────────────
+// Payment-page, card and Stripe payments carry the payer's email but no
+// invoice; they get the same receipt without the invoice details.
+async function sendPaymentReceiptEmail({ biz, to, payerName = null, amountPaid, currency = 'KES', receiptNumber, paymentMethod = 'M-Pesa', description = null, paidAt = new Date(), referenceLabel }) {
+  if (!emailEnabled()) throw new EmailNotConfiguredError();
+  const { html, text } = await renderTemplate('receipt', {
+    businessName:    biz.name || 'Your School',
+    businessAddress: biz.address,
+    businessPhone:   biz.phone,
+    amount:          amountPaid,
+    currency,
+    paidAt,
+    mpesaReceiptNo:  receiptNumber,
+    referenceLabel,
+    paidBy:          payerName,
+    description,
+    paymentMethod,
+    kraPin:          biz.kraPin,
+    logoUrl:         logoUrlFor(process.env.APP_BASE_URL),
+  });
+  const money = currency === 'KES' ? formatKES(amountPaid) : `${currency} ${Number(amountPaid).toLocaleString('en-KE')}`;
+  await sendMail({
+    from:    `"${biz.name} via BiloPay" <${process.env.GMAIL_USER}>`,
+    replyTo: biz.replyToEmail || biz.email || process.env.GMAIL_USER,
+    to,
+    subject: `Payment confirmed — ${money.replace(/ /g, ' ')} received · Receipt ${receiptNumber}`,
+    html,
+    text,
+  });
+  console.log(`[Email] Receipt ${receiptNumber} (no invoice) sent to ${to}`);
 }
 
 // ── Reminder email ────────────────────────────────────────────────────────────
 
 async function sendReminderEmail({ biz, invoice, paymentUrl, reminder, diffDays, unsubscribeUrl = null }) {
-  if (!BREVO_API_KEY) {
-    console.warn('[Email] BREVO_API_KEY not set — skipping reminder');
+  if (!emailEnabled()) {
+    console.warn('[Email] Email sending isn’t configured — skipping reminder');
     return { skipped: true };
   }
   const bizName   = biz.name || 'Your School';
@@ -213,10 +255,7 @@ async function sendReminderEmail({ biz, invoice, paymentUrl, reminder, diffDays,
 // ── Credit note email ─────────────────────────────────────────────────────────
 
 async function sendCreditNoteEmail({ biz, invoice, creditNote }) {
-  if (!BREVO_API_KEY) {
-    console.warn('[Email] BREVO_API_KEY not set — skipping');
-    return;
-  }
+  if (!emailEnabled()) throw new EmailNotConfiguredError();
   const bizName = biz?.name || 'Your School';
   const { html, text } = await renderTemplate('creditNote', {
     businessName:    bizName,
@@ -244,4 +283,4 @@ async function sendCreditNoteEmail({ biz, invoice, creditNote }) {
   console.log(`[Email] Credit note ${creditNote.creditNoteNumber} sent to ${invoice.parentEmail}`);
 }
 
-module.exports = { sendMail, sendInvoiceEmail, sendReceiptEmail, sendReminderEmail, sendCreditNoteEmail };
+module.exports = { sendMail, sendInvoiceEmail, sendReceiptEmail, sendPaymentReceiptEmail, sendReminderEmail, sendCreditNoteEmail, emailEnabled, EmailNotConfiguredError };

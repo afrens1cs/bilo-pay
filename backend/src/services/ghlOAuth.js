@@ -1,6 +1,6 @@
 const axios = require('axios');
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
+const getTokenRow = (locationId) => db.one('select * from ghl_oauth_tokens where location_id = $1', [locationId]);
 
 const GHL_BASE_URL = 'https://services.leadconnectorhq.com';
 const GHL_AUTH_URL = 'https://marketplace.gohighlevel.com/oauth/chooselocation';
@@ -44,10 +44,10 @@ async function exchangeCodeForTokens(code, redirectUri) {
 }
 
 async function refreshAccessToken(locationId) {
-  const snap = await db.collection('ghl_oauth_tokens').doc(locationId).get();
-  if (!snap.exists) throw new Error(`No OAuth token found for locationId=${locationId}`);
+  const row = await getTokenRow(locationId);
+  if (!row) throw new Error(`No OAuth token found for locationId=${locationId}`);
 
-  const { refreshToken } = snap.data();
+  const { refreshToken } = row;
   const { clientId, clientSecret } = getClientCredentials();
 
   const res = await axios.post(
@@ -68,16 +68,16 @@ async function refreshAccessToken(locationId) {
 }
 
 async function storeTokens(locationId, tokens) {
-  await db.collection('ghl_oauth_tokens').doc(locationId).set({
+  await db.insert('ghl_oauth_tokens', {
     locationId,
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
-    expiresAt: Date.now() + tokens.expires_in * 1000,
+    expiresAt: new Date(Date.now() + tokens.expires_in * 1000),
     scope: tokens.scope || '',
     userType: tokens.userType || 'Location',
     companyId: tokens.companyId || null,
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+    updatedAt: db.NOW,
+  }, { onConflict: 'locationId', returning: null });
 }
 
 // For company-level tokens, exchange for a location-level token
@@ -99,18 +99,15 @@ async function getLocationToken(companyAccessToken, companyId, locationId) {
 
 // Returns a valid access token for the given locationId, refreshing if needed
 async function getAccessToken(locationId) {
-  const snap = await db.collection('ghl_oauth_tokens').doc(locationId).get();
-  if (!snap.exists) {
+  let data = await getTokenRow(locationId);
+  if (!data) {
     throw new Error(`Location ${locationId} has not connected via OAuth — visit /api/connect/start?locationId=${locationId}`);
   }
 
-  const data = snap.data();
-
   // Refresh company token if expired
-  if (Date.now() > data.expiresAt - 60_000) {
+  if (Date.now() > data.expiresAt.getTime() - 60_000) {
     await refreshAccessToken(locationId);
-    const refreshed = await db.collection('ghl_oauth_tokens').doc(locationId).get();
-    Object.assign(data, refreshed.data());
+    data = await getTokenRow(locationId);
   }
 
   // Company-level token — exchange for location-level token before returning

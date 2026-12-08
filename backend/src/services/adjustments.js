@@ -14,14 +14,13 @@
 //   balance   = amountDue − amountPaid   (amountPaid is cash only)
 
 const crypto = require('crypto');
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
-function familyRef(businessId, email) {
+function familyId(businessId, email) {
   const key = crypto.createHash('sha1').update(String(email).trim().toLowerCase()).digest('hex').slice(0, 24);
-  return db.collection('family_credits').doc(`${businessId}_${key}`);
+  return `${businessId}_${key}`;
 }
 
 // Splits `amount` across the invoice's lines in proportion to their amounts, so
@@ -50,14 +49,9 @@ function statusFor({ net, amountDue, amountPaid }) {
 // excessTreatment: what happens to money already paid that the credit releases —
 //   'credit' (family credit, the default) or 'refund' (paid back to the parent).
 async function issueCreditNote({ invoiceId, amount, reason, excessTreatment = 'credit', createdBy = null }) {
-  const invRef     = db.collection('invoices').doc(invoiceId);
-  const counterRef = db.collection('invoice_counters');
-  const cnRef      = db.collection('credit_notes').doc();
-
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(invRef);
-    if (!snap.exists) throw httpError(404, 'Invoice not found');
-    const inv = snap.data();
+  return db.tx(async (c) => {
+    const inv = await c.one('select * from invoices where id = $1 for update', [invoiceId]);
+    if (!inv) throw httpError(404, 'Invoice not found');
     if (inv.status === 'cancelled') throw httpError(409, 'Invoice is already cancelled');
 
     const amountDue     = Number(inv.amountDue || 0);
@@ -74,19 +68,14 @@ async function issueCreditNote({ invoiceId, amount, reason, excessTreatment = 'c
     const excess  = round2(amount - applied);           // comes out of what was already settled
     const treatment = excess > 0 ? (excessTreatment === 'refund' ? 'refund' : 'credit') : null;
 
-    const counterDoc = counterRef.doc(inv.businessId);
-    const counter    = await tx.get(counterDoc);
-    const famRef     = treatment === 'credit' && inv.parentEmail ? familyRef(inv.businessId, inv.parentEmail) : null;
-    const fam        = famRef ? await tx.get(famRef) : null;
-
-    const seq = (counter.exists ? counter.data().creditNoteCount || 0 : 0) + 1;
+    const { n: seq } = await c.one("select next_counter($1, 'credit_note') as n", [inv.businessId]);
     const creditNoteNumber = `CN-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
 
     const newNet = round2(net - amount);
     const newDue = Math.max(0, round2(amountDue - amount));
     const status = statusFor({ net: newNet, amountDue: newDue, amountPaid });
 
-    const creditNote = {
+    const creditNote = await c.insert('credit_notes', {
       businessId:      inv.businessId,
       invoiceId,
       invoiceNumber:   inv.invoiceNumber,
@@ -99,42 +88,35 @@ async function issueCreditNote({ invoiceId, amount, reason, excessTreatment = 'c
       parentName:      inv.parentName || null,
       parentEmail:     inv.parentEmail || null,
       currency:        inv.currency || 'KES',
-      lineItems:       allocateLines(inv.lineItems, amount, reason || `Credit on ${inv.invoiceNumber}`),
+      lineItems:       db.json(allocateLines(inv.lineItems, amount, reason || `Credit on ${inv.invoiceNumber}`)),
       cancelsInvoice:  status === 'cancelled',
       createdBy,
-      createdAt:       FieldValue.serverTimestamp(),
-    };
+    });
 
-    tx.set(counterDoc, { creditNoteCount: seq }, { merge: true });
-    tx.set(cnRef, creditNote);
-    tx.update(invRef, {
+    const updated = await c.update('invoices', { id: invoiceId }, {
       amountDue:      newDue,
       creditedAmount: round2(Number(inv.creditedAmount || 0) + amount),
       ...(treatment === 'refund' ? { refundedAmount: round2(Number(inv.refundedAmount || 0) + excess) } : {}),
       ...(treatment === 'credit' ? { creditCarried:  round2(Number(inv.creditCarried || 0) + excess) } : {}),
-      creditNotes:    FieldValue.arrayUnion({ id: cnRef.id, number: creditNoteNumber, amount }),
       status,
-      ...(status === 'cancelled' ? { cancelledAt: FieldValue.serverTimestamp(), cancelReason: reason || null } : {}),
-      ...(status === 'paid' && !inv.paidAt ? { paidAt: FieldValue.serverTimestamp() } : {}),
-      updatedAt:      FieldValue.serverTimestamp(),
+      ...(status === 'cancelled' ? { cancelledAt: db.NOW, cancelReason: reason || null } : {}),
+      ...(status === 'paid' && !inv.paidAt ? { paidAt: db.NOW } : {}),
     });
 
-    if (famRef) {
-      const prev = fam.exists ? fam.data() : { entries: [], balance: 0 };
-      tx.set(famRef, {
-        businessId:  inv.businessId,
-        parentEmail: String(inv.parentEmail).trim().toLowerCase(),
-        parentName:  inv.parentName || null,
-        balance:     round2(Number(prev.balance || 0) + excess),
-        entries:     [...(prev.entries || []), { creditNoteId: cnRef.id, creditNoteNumber, amount: excess, remaining: excess }],
-        updatedAt:   FieldValue.serverTimestamp(),
-      });
+    if (treatment === 'credit' && inv.parentEmail) {
+      const id = familyId(inv.businessId, inv.parentEmail);
+      await c.query(
+        `insert into family_credits (id, business_id, parent_email, parent_name, balance) values ($1, $2, $3, $4, $5)
+         on conflict (id) do update set balance = family_credits.balance + excluded.balance,
+           parent_name = coalesce(excluded.parent_name, family_credits.parent_name), updated_at = now()`,
+        [id, inv.businessId, String(inv.parentEmail).trim().toLowerCase(), inv.parentName || null, excess]);
+      await c.query(
+        `insert into family_credit_entries (family_credit_id, credit_note_id, credit_note_number, amount, remaining, position)
+         values ($1, $2, $3, $4, $4, (select coalesce(max(position) + 1, 0) from family_credit_entries where family_credit_id = $1))`,
+        [id, creditNote.id, creditNoteNumber, excess]);
     }
 
-    return {
-      creditNote: { id: cnRef.id, ...creditNote },
-      invoice:    { id: invoiceId, ...inv, amountDue: newDue, status },
-    };
+    return { creditNote, invoice: updated };
   });
 }
 
@@ -142,42 +124,40 @@ async function issueCreditNote({ invoiceId, amount, reason, excessTreatment = 'c
 // Uses the family's credit (oldest first) against an invoice's unpaid balance.
 // Returns the amount applied (0 if none).
 async function applyFamilyCredit(invoiceId) {
-  const invRef = db.collection('invoices').doc(invoiceId);
+  return db.tx(async (c) => {
+    const inv = await c.one('select * from invoices where id = $1 for update', [invoiceId]);
+    if (!inv || !inv.parentEmail || inv.status === 'cancelled') return 0;
 
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(invRef);
-    if (!snap.exists) return 0;
-    const inv = snap.data();
-    if (!inv.parentEmail || inv.status === 'cancelled') return 0;
-
-    const famRef = familyRef(inv.businessId, inv.parentEmail);
-    const fam    = await tx.get(famRef);
-    if (!fam.exists || !(fam.data().balance > 0)) return 0;
+    const famId = familyId(inv.businessId, inv.parentEmail);
+    const fam = await c.one('select * from family_credits where id = $1 for update', [famId]);
+    if (!fam || !(fam.balance > 0)) return 0;
 
     const amountPaid = Number(inv.amountPaid || 0);
-    let   left       = Math.min(fam.data().balance, Math.max(0, round2(inv.amountDue - amountPaid)));
+    let left = Math.min(fam.balance, Math.max(0, round2(inv.amountDue - amountPaid)));
     if (!(left > 0)) return 0;
 
-    const uses    = [];
-    const entries = (fam.data().entries || []).map((e) => {
-      if (left <= 0 || !(e.remaining > 0)) return e;
-      const take = Math.min(e.remaining, left);
+    const entries = await c.query(
+      'select * from family_credit_entries where family_credit_id = $1 and remaining > 0 order by position', [famId]);
+    const uses = [];
+    for (const e of entries) {
+      if (left <= 0) break;
+      const take = round2(Math.min(e.remaining, left));
       left = round2(left - take);
-      uses.push({ creditNoteId: e.creditNoteId, creditNoteNumber: e.creditNoteNumber, amount: round2(take) });
-      return { ...e, remaining: round2(e.remaining - take) };
-    });
-    const used = round2(uses.reduce((s, u) => s + u.amount, 0));
+      uses.push({ creditNoteId: e.creditNoteId, creditNoteNumber: e.creditNoteNumber, amount: take });
+      await c.query('update family_credit_entries set remaining = remaining - $3 where family_credit_id = $1 and credit_note_id = $2',
+        [famId, e.creditNoteId, take]);
+    }
+    const used = round2(uses.reduce((sum, u) => sum + u.amount, 0));
     if (!(used > 0)) return 0;
 
     const newDue = round2(inv.amountDue - used);
-    tx.update(famRef, { entries, balance: round2(fam.data().balance - used), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(invRef, {
-      amountDue:      newDue,
-      creditApplied:  round2(Number(inv.creditApplied || 0) + used),
-      creditsApplied: [...(inv.creditsApplied || []), ...uses],
-      ...(newDue <= amountPaid ? { status: 'paid', paidAt: FieldValue.serverTimestamp() } : {}),
-      updatedAt:      FieldValue.serverTimestamp(),
-    });
+    await c.update('family_credits', { id: famId }, { balance: round2(fam.balance - used) }, { returning: null });
+    for (const u of uses) await c.insert('invoice_credit_applications', { invoiceId, ...u }, { returning: null });
+    await c.update('invoices', { id: invoiceId }, {
+      amountDue:     newDue,
+      creditApplied: round2(Number(inv.creditApplied || 0) + used),
+      ...(newDue <= amountPaid ? { status: 'paid', paidAt: db.NOW } : {}),
+    }, { returning: null });
     console.log(`[Credit] Applied KES ${used} family credit to ${inv.invoiceNumber}`);
     return used;
   });
@@ -185,8 +165,29 @@ async function applyFamilyCredit(invoiceId) {
 
 async function getFamilyCredit(businessId, email) {
   if (!email) return 0;
-  const snap = await familyRef(businessId, email).get();
-  return snap.exists ? Number(snap.data().balance || 0) : 0;
+  const row = await db.one('select balance from family_credits where id = $1', [familyId(businessId, email)]);
+  return row ? Number(row.balance || 0) : 0;
+}
+
+// The adjustment arrays the dashboard shows on an invoice (Firestore kept them
+// on the invoice itself): creditNotes, debitNotes, creditsApplied.
+async function loadAdjustments(invoices) {
+  const list = [].concat(invoices).filter(Boolean);
+  const ids = list.map((i) => i.id);
+  if (!ids.length) return invoices;
+  const [cns, dns, uses] = await Promise.all([
+    db.query('select id, invoice_id, credit_note_number, amount from credit_notes where invoice_id = any($1) order by created_at', [ids]),
+    db.query('select id, related_invoice_id, invoice_number, total_amount from invoices where related_invoice_id = any($1) order by created_at', [ids]),
+    db.query('select invoice_id, credit_note_id, credit_note_number, amount, qb_payment_id from invoice_credit_applications where invoice_id = any($1) order by id', [ids]),
+  ]);
+  for (const inv of list) {
+    inv.creditNotes = cns.filter((x) => x.invoiceId === inv.id).map((x) => ({ id: x.id, number: x.creditNoteNumber, amount: x.amount }));
+    inv.debitNotes = dns.filter((x) => x.relatedInvoiceId === inv.id).map((x) => ({ id: x.id, number: x.invoiceNumber, amount: x.totalAmount }));
+    inv.creditsApplied = uses.filter((x) => x.invoiceId === inv.id).map((x) => ({
+      creditNoteId: x.creditNoteId, creditNoteNumber: x.creditNoteNumber, amount: x.amount, ...(x.qbPaymentId ? { qbPaymentId: x.qbPaymentId } : {}),
+    }));
+  }
+  return invoices;
 }
 
 function httpError(status, message) {
@@ -195,4 +196,4 @@ function httpError(status, message) {
   return err;
 }
 
-module.exports = { issueCreditNote, applyFamilyCredit, getFamilyCredit, allocateLines };
+module.exports = { issueCreditNote, applyFamilyCredit, getFamilyCredit, loadAdjustments, allocateLines };

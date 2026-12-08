@@ -1,19 +1,16 @@
 require('dotenv').config();
 
-// Initialize Firebase
-require('../config/firebase');
-
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 const { storePasskey } = require('../services/businessCredentials');
 
 const BUSINESS_ID = 'test-business-001';
 
 async function seed() {
-  console.log('[Seed] Creating test business in Firestore...');
+  console.log('[Seed] Creating test business in Postgres...');
 
-  await db.collection('users').doc(BUSINESS_ID).set({
-    businessId: BUSINESS_ID,
+  // Upsert: re-running the seed resets these fields on the existing row.
+  await db.insert('businesses', {
+    id: BUSINESS_ID,
     shortcode: process.env.DARAJA_SHORTCODE,
     accountNumber: process.env.DARAJA_ACCOUNT_NUMBER || null,
     accountType: process.env.DARAJA_ACCOUNT_TYPE || 'paybill',
@@ -21,12 +18,10 @@ async function seed() {
     stripeAccountId: null,
     stripeOnboardingComplete: false,
     isActive: true,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+  }, { onConflict: 'id', returning: null });
 
-  if (process.env.DARAJA_PASSKEY) await storePasskey(BUSINESS_ID, process.env.DARAJA_PASSKEY); // encrypted, never on users/{id}
-  console.log(`[Seed] ✓ Business document written`);
+  if (process.env.DARAJA_PASSKEY) await storePasskey(BUSINESS_ID, process.env.DARAJA_PASSKEY); // encrypted, in business_secrets
+  console.log(`[Seed] ✓ Business row written`);
   console.log(`[Seed]   businessId   : ${BUSINESS_ID}`);
   console.log(`[Seed]   shortcode    : ${process.env.DARAJA_SHORTCODE}`);
   console.log(`[Seed]   accountNumber: ${process.env.DARAJA_ACCOUNT_NUMBER || '(none)'}`);
@@ -49,10 +44,7 @@ async function seed() {
         },
       });
 
-      await db.collection('users').doc(BUSINESS_ID).update({
-        stripeAccountId: account.id,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+      await db.update('businesses', { id: BUSINESS_ID }, { stripeAccountId: account.id }, { returning: null });
 
       console.log(`[Seed] ✓ Stripe Connect account created: ${account.id}`);
     } catch (err) {
@@ -65,7 +57,7 @@ async function seed() {
   console.log('\n[Seed] Use this businessId in curl tests:');
   console.log(`  businessId: ${BUSINESS_ID}`);
 
-  process.exit(0);
+  await db.pool.end();
 }
 
 seed().catch((err) => {

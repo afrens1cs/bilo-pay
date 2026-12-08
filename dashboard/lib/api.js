@@ -1,3 +1,5 @@
+import { getIdToken } from './supabase';
+
 // Parse a backend response as JSON, turning non-JSON replies (e.g. a plain-text
 // "Internal Server Error" or an HTML error page) into a readable Error instead
 // of "Unexpected token ... is not valid JSON".
@@ -15,8 +17,8 @@ const API_URL = process.env.NEXT_PUBLIC_PAYMENT_BASE_URL || '';
 
 // Authenticated JSON call to the BiloPay backend. Throws with the server's
 // friendly message when the request fails.
+// `user` is kept for call-site compatibility; the token is the current session's.
 export async function apiFetch(user, path, { method = 'GET', body } = {}) {
-  const { getIdToken } = await import('firebase/auth');
   const token = await getIdToken(user);
   const res = await fetch(`${API_URL}${path}`, {
     method,
@@ -48,7 +50,6 @@ export function saveMpesaSettings(user, { shortcode, passkey, accountType, accou
 
 // Downloads a report export (csv | xlsx | pdf) for a date range.
 export async function downloadReport(user, format, { from, to }) {
-  const { getIdToken } = await import('firebase/auth');
   const token = await getIdToken(user);
   const res = await fetch(`${API_URL}/api/reports/export?${new URLSearchParams({ format, from, to })}`, {
     headers: { Authorization: `Bearer ${token}`, 'ngrok-skip-browser-warning': 'true' },

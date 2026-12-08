@@ -3,12 +3,12 @@
 // Accepted, in order:
 //  1. A per-school API key  `Authorization: Bearer bhk_…`  — the key decides
 //     which business the request acts for; a different body.businessId is refused.
-//  2. A dashboard Firebase ID token — body.businessId must equal the user's uid.
+//  2. A dashboard Supabase Auth token — body.businessId must equal the user's business id.
 //  3. NON-PRODUCTION ONLY: the legacy shared ACUEMEVO_WEBHOOK_SECRET (mock school),
 //     or no auth at all when that secret isn't set (local dev).
 // Production fails closed: anything else is 401.
 
-const { admin } = require('../config/firebase');
+const { authenticate, AuthError } = require('../config/supabaseAuth');
 const { isProduction } = require('../config/env');
 const { looksLikeApiKey, timingSafeEqualStr } = require('../lib/integrationKeys');
 const { resolveApiKey } = require('../services/integrations');
@@ -17,7 +17,7 @@ function deny(res, status, error) {
   return res.status(status).json({ success: false, error });
 }
 
-async function integrationOrFirebaseAuth(req, res, next) {
+async function integrationOrUserAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   req.body = req.body || {};
@@ -46,14 +46,20 @@ async function integrationOrFirebaseAuth(req, res, next) {
     return next();
   }
 
-  // 2. Dashboard Firebase ID token
+  // 2. Dashboard sign-in token
   if (token) {
     try {
-      const decoded = await admin.auth().verifyIdToken(token);
-      if (req.body.businessId && decoded.uid !== req.body.businessId) return deny(res, 403, 'Forbidden');
-      req.user = decoded;
+      const user = await authenticate(token);
+      if (req.body.businessId && user.uid !== req.body.businessId) return deny(res, 403, 'Forbidden');
+      req.user = user;
       return next();
-    } catch { /* fall through */ }
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        console.error(`[integrationAuth] Token check failed: ${e.message}`);
+        return deny(res, 503, 'Temporarily unavailable, please retry');
+      }
+      /* not a valid dashboard token: fall through */
+    }
   }
 
   // 3b. Local dev with no secret configured
@@ -62,4 +68,4 @@ async function integrationOrFirebaseAuth(req, res, next) {
   return deny(res, 401, 'Unauthorized');
 }
 
-module.exports = { integrationOrFirebaseAuth };
+module.exports = { integrationOrUserAuth };

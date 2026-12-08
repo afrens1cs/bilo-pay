@@ -3,8 +3,11 @@ require('dotenv').config();
 // Sentry must load before express so it can instrument it
 const { Sentry, enabled: sentryEnabled, reportError } = require('./instrument');
 
-// Initialize Firebase before anything else
-require('./config/firebase');
+// Dashboard sign-in tokens are verified against this Supabase project.
+if (!process.env.SUPABASE_URL) {
+  console.error('[Server] FATAL: SUPABASE_URL is not set');
+  process.exit(1);
+}
 
 const { validate } = require('./config/daraja');
 validate();
@@ -41,6 +44,8 @@ const { processQBQueue } = require('./services/qbSync');
 const { processWebhookOutbox } = require('./services/webhookOutbox');
 const { runReconciliation } = require('./services/reconciliation');
 const { runStkReconciler } = require('./services/stkReconciler');
+const { processDueCallbackEvents } = require('./services/mpesaCallbacks');
+const { errorHandler } = require('./middleware/errorHandler');
 const { runRecurring } = require('./services/recurring');
 
 const app = express();
@@ -118,11 +123,9 @@ if (process.env.NODE_ENV !== 'production' && process.env.APP_ENV !== 'production
 // Report unhandled route errors to Sentry, then fall through to our handler
 if (sentryEnabled) Sentry.setupExpressErrorHandler(app);
 
-// Global error handler — never expose internals to client
-app.use((err, _req, res, _next) => {
-  console.error(`[Server] Unhandled error: ${err.message}`);
-  res.status(500).json({ success: false, error: 'Internal server error' });
-});
+// Global error handler — never expose internals to client; malformed JSON
+// is 400 and an oversized body 413 (middleware/errorHandler.js).
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3001;
 const DARAJA_ENV = process.env.DARAJA_ENV || 'sandbox';
@@ -185,8 +188,21 @@ cronJob('stk-reconciler', '* * * * *', 'UTC', async () => {
   try { await runStkReconciler(); } finally { stkRunning = false; }
 }, false);
 
+// Stored Safaricom callbacks whose processing failed (or whose worker died):
+// retry every minute with backoff (services/mpesaCallbacks.js). Recovers a
+// payment even when the STK status query can't (sandbox 404.001.01).
+let callbacksRunning = false;
+cronJob('mpesa-callback-retry', '* * * * *', 'UTC', async () => {
+  if (callbacksRunning) return;
+  callbacksRunning = true;
+  try {
+    const stats = await processDueCallbackEvents();
+    if (stats.due) console.log(`[MpesaCallback] retry run ${JSON.stringify(stats)}`);
+  } finally { callbacksRunning = false; }
+}, false);
+
 // Daily payment reconciliation — 06:30 Nairobi time, before the school day.
-// Read-only; reports to logs ([RECONCILE]), Firestore, RECONCILE_ALERT_EMAIL
+// Read-only; reports to logs ([RECONCILE]), reconciliation_reports, RECONCILE_ALERT_EMAIL
 // and, for critical findings, Sentry.
 cronJob('daily-reconciliation', '30 6 * * *', 'Africa/Nairobi', async () => {
   const report = await runReconciliation();

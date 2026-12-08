@@ -1,8 +1,5 @@
 require('dotenv').config();
-require('../config/firebase');
-
-const { db } = require('../config/firebase');
-const { FieldValue } = require('firebase-admin/firestore');
+const db = require('../config/db');
 const { storePasskey } = require('../services/businessCredentials');
 
 const BUSINESS_ID = process.env.BUSINESS_ID || 'test-business-001';
@@ -14,21 +11,21 @@ async function update() {
     accountType: process.env.DARAJA_ACCOUNT_TYPE || 'paybill',
     ghlLocationId: process.env.GHL_LOCATION_ID || null,
     isActive: true,
-    updatedAt: FieldValue.serverTimestamp(),
   };
 
   // Remove undefined / null fields that were not provided
   Object.keys(data).forEach((k) => data[k] === undefined && delete data[k]);
 
-  await db.collection('users').doc(BUSINESS_ID).set(data, { merge: true });
-  if (process.env.DARAJA_PASSKEY) await storePasskey(BUSINESS_ID, process.env.DARAJA_PASSKEY); // encrypted, never on users/{id}
+  // Upsert: creates the business if it doesn't exist, else updates only these fields.
+  await db.insert('businesses', { id: BUSINESS_ID, ...data }, { onConflict: 'id', returning: null });
+  if (process.env.DARAJA_PASSKEY) await storePasskey(BUSINESS_ID, process.env.DARAJA_PASSKEY); // encrypted, in business_secrets
 
   console.log(`[Update] ✓ Updated business: ${BUSINESS_ID}`);
   Object.entries(data).forEach(([k, v]) => {
     if (k === 'passkey') return;
     console.log(`[Update]   ${k}: ${v}`);
   });
-  process.exit(0);
+  await db.pool.end();
 }
 
 update().catch((err) => {

@@ -4,8 +4,7 @@
 // Each business has a monthly cap so one school can't run up the bill.
 
 const axios = require('axios');
-const { FieldValue } = require('firebase-admin/firestore');
-const { db } = require('../config/firebase');
+const db = require('../config/db');
 const { normalizeKePhone, maskPhone } = require('../lib/phone');
 const { nairobiYmd } = require('../lib/dates');
 
@@ -50,19 +49,18 @@ async function sendViaAfricasTalking(to, message) {
 async function reserveQuota(businessId) {
   const cap = MONTHLY_CAP();
   const month = nairobiYmd().slice(0, 7);
-  const ref = db.collection('sms_usage').doc(`${businessId}_${month}`);
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const used = snap.exists ? snap.data().count || 0 : 0;
-    if (cap && used >= cap) return false;
-    tx.set(ref, { businessId, month, count: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    return true;
-  });
+  // One statement: increments only while under the cap, so concurrent sends
+  // can't overshoot it. No row back = over the cap.
+  const row = await db.one(
+    `insert into sms_usage (business_id, month, count) values ($1, $2, 1)
+     on conflict (business_id, month) do update set count = sms_usage.count + 1, updated_at = now()
+       where $3::int = 0 or sms_usage.count < $3::int
+     returning count`, [businessId, month, cap || 0]);
+  return !!row;
 }
 
 async function isGloballyOptedOut(phone) {
-  const { smsOptOutRef } = require('./optOut');
-  return (await smsOptOutRef(phone).get()).exists;
+  return require('./optOut').isSmsOptedOut(phone);
 }
 
 // Sends one SMS for a business. Throws SmsError (code: invalid_phone,
