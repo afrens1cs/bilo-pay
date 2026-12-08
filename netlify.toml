@@ -1,0 +1,6 @@
+# The deployable site is the Next.js dashboard in dashboard/. Netlify detects
+# Next.js there and adds its Next.js runtime automatically.
+[build]
+  base    = "dashboard"
+  command = "npm run build"
+  publish = ".next"
