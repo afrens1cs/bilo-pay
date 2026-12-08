@@ -17,13 +17,6 @@ const handler = serverless(app, {
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'image/*',
   ],
-  // Netlify sends the request body as a base64-encoded string when the
-  // content-type is not text. Decode it so Express's JSON parser sees raw bytes.
-  request(req, event) {
-    if (event.isBase64Encoded && event.body) {
-      req.body = Buffer.from(event.body, 'base64');
-    }
-  },
 });
 
 // serverless-http sets req.ip from requestContext.identity.sourceIp, which
@@ -38,7 +31,21 @@ function withSourceIp(event) {
   return { ...event, requestContext: { ...event.requestContext, identity: { ...identity, sourceIp: ip } } };
 }
 
-exports.handler = async (event, context) => handler(withSourceIp(event), context);
+// Netlify sends JSON POST bodies as base64-encoded strings. Decode them back
+// to a plain string so Express's json() middleware can parse them correctly.
+function withDecodedBody(event) {
+  if (event.isBase64Encoded && event.body) {
+    return {
+      ...event,
+      body: Buffer.from(event.body, 'base64').toString('utf8'),
+      isBase64Encoded: false,
+    };
+  }
+  return event;
+}
+
+exports.handler = async (event, context) =>
+  handler(withDecodedBody(withSourceIp(event)), context);
 
 // src/services/email.js loads the compiled templates (emails/dist/index.cjs,
 // added through included_files) by path at runtime, so the bundler never sees
