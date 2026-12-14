@@ -1,0 +1,8 @@
+name = "bilo-pay-mpesa"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Set per environment, e.g. `npx wrangler deploy --var ORIGIN_URL:https://xxxx.trycloudflare.com`
+# or in the dashboard: Workers → bilo-pay-mpesa → Settings → Variables.
+[vars]
+ORIGIN_URL = ""

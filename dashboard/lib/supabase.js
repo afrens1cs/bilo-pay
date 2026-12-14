@@ -10,17 +10,28 @@ const REMEMBER_KEY = 'bilopay.remember';
 
 // "Keep me signed in": the session is kept in localStorage (survives browser
 // restarts) or sessionStorage (cleared when the tab/window closes).
+// Guards are required because this module is also imported during SSR on the
+// server where `window` does not exist.
 const sessionStore = {
-  getItem: (k) => window.localStorage.getItem(k) ?? window.sessionStorage.getItem(k),
+  getItem: (k) => {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage.getItem(k) ?? window.sessionStorage.getItem(k);
+  },
   setItem: (k, v) => {
+    if (typeof window === 'undefined') return;
     const keep = window.localStorage.getItem(REMEMBER_KEY) !== 'false';
     (keep ? window.localStorage : window.sessionStorage).setItem(k, v);
     (keep ? window.sessionStorage : window.localStorage).removeItem(k);
   },
-  removeItem: (k) => { window.localStorage.removeItem(k); window.sessionStorage.removeItem(k); },
+  removeItem: (k) => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(k);
+    window.sessionStorage.removeItem(k);
+  },
 };
 
 export function setRememberMe(on) {
+  if (typeof window === 'undefined') return;
   window.localStorage.setItem(REMEMBER_KEY, on ? 'true' : 'false');
 }
 

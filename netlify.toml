@@ -1,0 +1,14 @@
+# The deployable site is the Next.js dashboard in dashboard/.
+# @netlify/plugin-nextjs handles SSR, ISR, App Router and all dynamic routes.
+[build]
+  base    = "dashboard"
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  # Replace this with your deployed backend URL (Railway / Render / VPS).
+  # Must be set here OR in Netlify Dashboard → Site configuration → Environment variables.
+  NEXT_PUBLIC_PAYMENT_BASE_URL = "https://your-backend-url.railway.app"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

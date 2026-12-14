@@ -38,18 +38,14 @@ async function getAccessToken() {
 
 function generateTimestamp() {
   const now = new Date();
-  const nairobi = new Date(
-    now.toLocaleString('en-US', { timeZone: 'Africa/Nairobi' })
-  );
-  const pad = (n) => String(n).padStart(2, '0');
-  return (
-    nairobi.getFullYear() +
-    pad(nairobi.getMonth() + 1) +
-    pad(nairobi.getDate()) +
-    pad(nairobi.getHours()) +
-    pad(nairobi.getMinutes()) +
-    pad(nairobi.getSeconds())
-  );
+  const f = new Intl.DateTimeFormat('en-KE', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = Object.fromEntries(f.formatToParts(now).map(({ type, value }) => [type, value]));
+  return `${parts.year}${parts.month}${parts.day}${parts.hour}${parts.minute}${parts.second}`;
 }
 
 function generatePassword(shortcode, passkey, timestamp) {
