@@ -1823,7 +1823,7 @@ function PaymentSection({ user, biz }) {
         </div>
         <div>
           <label htmlFor="mpesa-shortcode" className="block text-xs font-medium text-muted mb-1">{form.accountType === 'till' ? 'Till number' : 'Paybill number'} <span className="text-failed-fg">*</span></label>
-          <input id="mpesa-shortcode" inputMode="numeric" value={form.shortcode} onChange={(e) => setForm((f) => ({ ...f, shortcode: e.target.value }))} placeholder="174379"
+          <input id="mpesa-shortcode" inputMode="numeric" value={form.shortcode} onChange={(e) => setForm((f) => ({ ...f, shortcode: e.target.value }))} placeholder="e.g. 600000"
             className="w-full px-3 py-3 text-sm text-ink placeholder:text-muted border border-line rounded-[14px] focus:ring-[3px] focus:ring-lime focus:border-forest outline-none font-mono" />
         </div>
         {form.accountType === 'till' && (

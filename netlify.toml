@@ -6,9 +6,10 @@
   publish = ".next"
 
 [build.environment]
-  # Replace this with your deployed backend URL (Railway / Render / VPS).
-  # Must be set here OR in Netlify Dashboard → Site configuration → Environment variables.
-  NEXT_PUBLIC_PAYMENT_BASE_URL = "https://your-backend-url.railway.app"
+  NEXT_PUBLIC_PAYMENT_BASE_URL = "https://bilopay-api.netlify.app"
+  # APP_ENV and DARAJA_ENV are non-secret strings ("development", "sandbox") that
+  # Next.js bundles into its own runtime files, triggering a false-positive secrets scan.
+  SECRETS_SCAN_OMIT_KEYS = "APP_ENV,DARAJA_ENV,DARAJA_SHORTCODE"
 
 [[plugins]]
   package = "@netlify/plugin-nextjs"
