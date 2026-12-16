@@ -6,7 +6,7 @@
   publish = ".next"
 
 [build.environment]
-  NEXT_PUBLIC_PAYMENT_BASE_URL = "https://desirable-kindness-production-4be5e37a.up.railway.app"
+  NEXT_PUBLIC_PAYMENT_BASE_URL = "https://bilo-pay-bilo-pay.up.railway.app"
   # APP_ENV and DARAJA_ENV are non-secret strings ("development", "sandbox") that
   # Next.js bundles into its own runtime files, triggering a false-positive secrets scan.
   SECRETS_SCAN_OMIT_KEYS = "APP_ENV,DARAJA_ENV,DARAJA_SHORTCODE"
