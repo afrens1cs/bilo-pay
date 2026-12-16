@@ -34,6 +34,17 @@ test('limit failures are not retryable; others are', () => {
   assert.equal(reasonForKey('timed_out').key, 'timed_out');
 });
 
+test('a till/store number mismatch points at the settings, not at the payer', () => {
+  const desc = 'Failed. The Agent number and Store number entered do not match.';
+  const r = getFailureReason(2002, desc);
+  assert.equal(r.key, 'till_mismatch');
+  assert.equal(r.retryable, false);
+  assert.match(r.label, /store number/i);
+  assert.match(r.customer, /contact the business/i);
+  assert.equal(getFailureReason(null, desc).key, 'till_mismatch');
+  assert.equal(reasonForKey('till_mismatch').retryable, false);
+});
+
 test('interpretQuery: success, failure, still processing, no code', () => {
   assert.equal(interpretQuery({ ResultCode: '0' }).outcome, 'success');
   assert.deepEqual(interpretQuery({ ResultCode: '1032', ResultDesc: 'Request cancelled by user' }),

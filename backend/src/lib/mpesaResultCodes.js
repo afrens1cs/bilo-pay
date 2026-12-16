@@ -40,6 +40,10 @@ const REASONS = {
     label: 'M-Pesa limit reached',
     customer: 'This payment is over the M-Pesa transaction limit for this phone.',
   },
+  till_mismatch: {
+    label: 'Till and store number don’t match (check M-Pesa settings)',
+    customer: 'This business’s M-Pesa details need to be corrected, so the payment couldn’t go through. Please contact the business.',
+  },
   timed_out: {
     label: 'Timed out (no answer from M-Pesa)',
     customer: 'We didn’t get a result from M-Pesa in time. If money left your account, you’ll get a receipt by SMS. Otherwise, please try again.',
@@ -63,7 +67,12 @@ const CODE_TO_KEY = {
   1036: 'not_sent',
   1050: 'limit',
   17: 'limit',
+  2002: 'till_mismatch',
 };
+
+// Trying again can't fix these: the payer is over a limit, or the merchant's
+// M-Pesa settings are wrong.
+const NOT_RETRYABLE = new Set(['limit', 'till_mismatch']);
 
 // Status-query answers that mean "no result yet", not a failure.
 const STILL_PROCESSING = /being processed|still under processing|500\.001\.1001/i;
@@ -78,6 +87,7 @@ function toCode(code) {
 function keyFromDesc(desc) {
   const d = String(desc || '').toLowerCase();
   if (!d) return null;
+  if (/store number.*do not match/.test(d)) return 'till_mismatch';
   if (/cancel/.test(d)) return 'cancelled';
   if (/insufficient|balance/.test(d)) return 'insufficient_funds';
   if (/initiator information is invalid|wrong pin|invalid pin/.test(d)) return 'wrong_pin';
@@ -91,13 +101,13 @@ function keyFromDesc(desc) {
 function getFailureReason(code, desc = null) {
   const n = toCode(code);
   const key = (n !== null && CODE_TO_KEY[n]) || keyFromDesc(desc) || 'unknown';
-  return { key, ...REASONS[key], retryable: key !== 'limit' };
+  return { key, ...REASONS[key], retryable: !NOT_RETRYABLE.has(key) };
 }
 
 // Plain reason for a stored key (e.g. failureReason: 'cancelled').
 function reasonForKey(key) {
   const k = REASONS[key] ? key : 'unknown';
-  return { key: k, ...REASONS[k], retryable: k !== 'limit' };
+  return { key: k, ...REASONS[k], retryable: !NOT_RETRYABLE.has(k) };
 }
 
 // Interprets a Safaricom STK status-query response:
