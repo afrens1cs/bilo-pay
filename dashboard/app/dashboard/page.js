@@ -117,7 +117,7 @@ export default function DashboardPage() {
         merchantName={biz?.name} onSignOut={handleSignOut} />
 
       <main className="flex-1 min-w-0">
-        <div className="w-full max-w-[1760px] px-4 py-8 sm:px-8 min-[820px]:px-12 min-[820px]:py-10">
+        <div className="w-full px-4 py-6 sm:px-6 sm:py-8 min-[820px]:px-8 min-[820px]:py-10 2xl:px-12">
           <header className="mb-8 flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-[0.16em] text-muted">{activeLabel}</p>
@@ -136,13 +136,12 @@ export default function DashboardPage() {
             </div>
           </header>
           {activeTab === 'overview' && <OverviewTab user={user} biz={biz} txns={txns} showToast={showToast} onOpenInvoices={openInvoices} onOpenTab={setActiveTab} />}
-          {/* Forms and tables read best at a bounded width; only Overview uses the full grid. */}
-          {activeTab === 'invoices' && <div className="max-w-[1160px]"><InvoicesTab user={user} showToast={showToast} action={invoiceAction} /></div>}
-          {activeTab === 'reports' && <div className="max-w-[1160px]"><ReportsTab user={user} showToast={showToast} /></div>}
-          {activeTab === 'links' && <div className="max-w-[1160px]"><LinksQrTab biz={biz} paymentUrl={user ? `${BASE_URL}/pay?businessId=${user.uid}` : ''} showToast={showToast} /></div>}
-          {activeTab === 'customers' && <div className="max-w-[1160px]"><CustomersTab user={user} showToast={showToast} /></div>}
-          {activeTab === 'expenses' && <div className="max-w-[1160px]"><ExpensesTab user={user} showToast={showToast} onOpenTerms={() => setActiveTab('settings')} /></div>}
-          {activeTab === 'settings' && <div className="max-w-[1160px]"><SettingsTab user={user} biz={biz} onBizUpdate={setBiz} /></div>}
+          {activeTab === 'invoices' && <div className="min-w-0"><InvoicesTab user={user} showToast={showToast} action={invoiceAction} /></div>}
+          {activeTab === 'reports' && <div className="min-w-0"><ReportsTab user={user} showToast={showToast} /></div>}
+          {activeTab === 'links' && <div className="min-w-0"><LinksQrTab biz={biz} paymentUrl={user ? `${BASE_URL}/pay?businessId=${user.uid}` : ''} showToast={showToast} /></div>}
+          {activeTab === 'customers' && <div className="min-w-0"><CustomersTab user={user} showToast={showToast} /></div>}
+          {activeTab === 'expenses' && <div className="min-w-0"><ExpensesTab user={user} showToast={showToast} onOpenTerms={() => setActiveTab('settings')} /></div>}
+          {activeTab === 'settings' && <div className="min-w-0"><SettingsTab user={user} biz={biz} onBizUpdate={setBiz} /></div>}
         </div>
       </main>
     </div>
@@ -1397,10 +1396,10 @@ function OverviewTab({ user, biz, txns: liveTxns, showToast, onOpenInvoices, onO
         <ScanToPayCard biz={biz} paymentUrl={paymentUrl} onOpen={() => onOpenTab('links')} showToast={showToast} />
       </div>
 
-      <div className="grid gap-6 grid-cols-1 xl:grid-cols-2 items-start min-w-0">
+      <div className="@container min-w-0"><div className="grid gap-6 grid-cols-1 @min-[1000px]:grid-cols-2 items-start">
         <InvoicesRemindersCard user={user} showToast={showToast} onOpen={onOpenInvoices} />
         <ReconciliationCard user={user} showToast={showToast} onOpen={() => onOpenTab('reports')} refreshKey={refreshKey} />
-      </div>
+      </div></div>
 
       <div className="min-w-0">
         <TransactionTable txns={txns} filter={txFilter} onFilter={setTxFilter} retryingId={retryingId}

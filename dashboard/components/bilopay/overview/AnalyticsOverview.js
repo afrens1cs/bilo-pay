@@ -30,7 +30,7 @@ export default function AnalyticsOverview({ user, refreshKey, attentionActions =
   const stats = useDashboardStats(user, refreshKey); // latest attempts for Needs attention
 
   return (
-    <section aria-labelledby="numbers-title" aria-busy={loading} className="space-y-6">
+    <section aria-labelledby="numbers-title" aria-busy={loading} className="@container space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 id="numbers-title" className="font-display font-extrabold text-2xl text-ink">Your numbers</h2>
@@ -57,7 +57,7 @@ export default function AnalyticsOverview({ user, refreshKey, attentionActions =
       )}
 
       {!data && loading && (
-        <div className="grid gap-4 sm:gap-6 grid-cols-1 min-[520px]:grid-cols-2 lg:grid-cols-3 min-[1500px]:grid-cols-6">
+        <div className="grid gap-4 @min-[640px]:gap-6 grid-cols-1 @min-[500px]:grid-cols-2 @min-[860px]:grid-cols-3 @min-[1480px]:grid-cols-6">
           {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} />)}
         </div>
       )}
@@ -65,8 +65,8 @@ export default function AnalyticsOverview({ user, refreshKey, attentionActions =
       {data && (
         <div className={`space-y-6 transition-opacity ${loading ? 'opacity-60' : ''}`}>
           <KpiCards cards={data.cards} />
-          <div className="grid gap-6 grid-cols-1 lg:grid-cols-2 items-start">
-            <div className="lg:col-span-2">
+          <div className="grid gap-6 grid-cols-1 @min-[900px]:grid-cols-2 @min-[1640px]:grid-cols-3 items-start">
+            <div className="@min-[900px]:col-span-2 @min-[1640px]:col-span-3">
               <CollectionsExpensesChart series={data.series} range={data.range} hasExpenses={data.cards.expenses.available} />
             </div>
             <SurplusChart surplus={data.surplus} today={data.today} />

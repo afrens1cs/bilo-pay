@@ -6,7 +6,7 @@ function Card({ label, period, children, foot, tone = 'light' }) {
   const dark = tone === 'dark';
   return (
     <section aria-label={label}
-      className={`relative overflow-hidden rounded-[24px] p-6 min-w-0 flex flex-col gap-3 ${dark ? 'bg-forest text-white' : 'bg-card border border-line'}`}>
+      className={`@container relative overflow-hidden rounded-[24px] p-6 min-w-0 flex flex-col gap-3 ${dark ? 'bg-forest text-white' : 'bg-card border border-line'}`}>
       {dark && <Rings className="-top-24 -right-24 w-[240px] h-[240px]" />}
       <div className="relative flex flex-col gap-1">
         <p className={`text-xs font-bold uppercase tracking-[0.14em] ${dark ? 'text-white/80' : 'text-muted'}`}>{label}</p>
@@ -19,7 +19,7 @@ function Card({ label, period, children, foot, tone = 'light' }) {
 }
 
 const Big = ({ children, className = 'text-ink' }) => (
-  <p className={`font-display font-extrabold leading-tight text-[clamp(24px,2.4vw,32px)] tracking-tight break-words ${className}`}>{children}</p>
+  <p className={`font-display font-extrabold leading-tight text-[clamp(20px,12.5cqi,32px)] tracking-tight break-words ${className}`}>{children}</p>
 );
 const NA = ({ children }) => <p className="text-sm font-bold text-ink">{children}</p>;
 
@@ -28,7 +28,7 @@ export default function KpiCards({ cards }) {
   const { collected, expenses, surplus, outstanding, successRate, failed } = cards;
   const period = collected.range.label;
   return (
-    <div className="grid gap-4 sm:gap-6 grid-cols-1 min-[520px]:grid-cols-2 lg:grid-cols-3 min-[1500px]:grid-cols-6">
+    <div className="grid gap-4 @min-[640px]:gap-6 grid-cols-1 @min-[500px]:grid-cols-2 @min-[860px]:grid-cols-3 @min-[1480px]:grid-cols-6">
       <Card tone="dark" label="Collected" period={period}
         foot={`${collected.count} payment${collected.count === 1 ? '' : 's'}${collected.refundCents ? ` · ${fmtCents(collected.refundCents)} refunded` : ''}`}>
         <Big className="text-lime">{fmtCents(collected.cents)}</Big>
