@@ -11,12 +11,12 @@ import {
 } from 'react-icons/fi';
 import { MdSchool } from 'react-icons/md';
 import {
-  Sidebar, HeroCard, StatCard, TransactionTable, PaymentLinkCard, MpesaSetupCard, ChartsAside,
+  Sidebar, TransactionTable, PaymentLinkCard, MpesaSetupCard,
   OverviewIcon, InvoicesIcon, SettingsIcon,
   CheckIcon, PendingIcon, SendIcon, AlertIcon, BanIcon,
 } from '@/components/bilopay';
 import Modal, { ui, Spinner } from '@/components/bilopay/Modal';
-import { UsersIcon, PlusIcon, ReportsIcon, QrIcon, SmsIcon, MailIcon as MailOutlineIcon } from '@/components/bilopay/Icons';
+import { UsersIcon, PlusIcon, ReportsIcon, QrIcon, SmsIcon, MailIcon as MailOutlineIcon, WalletIcon } from '@/components/bilopay/Icons';
 import RemindButtons from '@/components/bilopay/invoices/RemindButtons';
 import InvoicesRemindersCard from '@/components/bilopay/invoices/InvoicesRemindersCard';
 import CsvImportModal from '@/components/bilopay/invoices/CsvImportModal';
@@ -31,6 +31,9 @@ import ArchivedTransactions from '@/components/bilopay/ArchivedTransactions';
 import { ArchiveDialog, NewNumberDialog, TxDetailsDialog } from '@/components/bilopay/TxDialogs';
 import { canRetry, isArchivableTx, isArchivedTx } from '@/components/bilopay/format';
 import { FormAlert } from '@/components/bilopay/auth/FormBits';
+import AnalyticsOverview from '@/components/bilopay/overview/AnalyticsOverview';
+import ExpensesTab from '@/components/bilopay/expenses/ExpensesTab';
+import SchoolTermsSection from '@/components/bilopay/expenses/SchoolTermsSection';
 
 const BASE_URL = process.env.NEXT_PUBLIC_PAYMENT_BASE_URL || '';
 const API_URL  = process.env.NEXT_PUBLIC_PAYMENT_BASE_URL || '';
@@ -48,6 +51,7 @@ const NAV = [
   { id: 'overview', label: 'Overview', icon: OverviewIcon },
   { id: 'invoices', label: 'Invoices', icon: InvoicesIcon },
   { id: 'customers', label: 'Customers', icon: UsersIcon },
+  { id: 'expenses', label: 'Expenses', icon: WalletIcon },
   { id: 'reports', label: 'Reports', icon: ReportsIcon },
   { id: 'links', label: 'Links and QR', icon: QrIcon },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -137,6 +141,7 @@ export default function DashboardPage() {
           {activeTab === 'reports' && <div className="max-w-[1160px]"><ReportsTab user={user} showToast={showToast} /></div>}
           {activeTab === 'links' && <div className="max-w-[1160px]"><LinksQrTab biz={biz} paymentUrl={user ? `${BASE_URL}/pay?businessId=${user.uid}` : ''} showToast={showToast} /></div>}
           {activeTab === 'customers' && <div className="max-w-[1160px]"><CustomersTab user={user} showToast={showToast} /></div>}
+          {activeTab === 'expenses' && <div className="max-w-[1160px]"><ExpensesTab user={user} showToast={showToast} onOpenTerms={() => setActiveTab('settings')} /></div>}
           {activeTab === 'settings' && <div className="max-w-[1160px]"><SettingsTab user={user} biz={biz} onBizUpdate={setBiz} /></div>}
         </div>
       </main>
@@ -1378,30 +1383,26 @@ function OverviewTab({ user, biz, txns: liveTxns, showToast, onOpenInvoices, onO
       )}
     </>);
   }
-  const successCount = txns.filter((t) => t.status === 'success').length;
-  const totalAmount  = txns.filter((t) => t.status === 'success').reduce((s, t) => s + (t.amount || 0), 0);
-
-  // Two columns from xl (1180px): cards + table on the left, a sticky chart stack on
-  // the right. Below xl it's one column; the aside comes before the table in the
-  // DOM so the mobile order is hero → link → charts → transactions.
+  // One page that scrolls as a whole: analytics (cards + charts, one range
+  // selector) first, then payment setup, invoices and the transactions table.
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(340px,1fr)] xl:grid-rows-[auto_auto_1fr]">
-      <div className="flex flex-wrap gap-6 min-w-0 xl:col-start-1 xl:row-start-1">
-        <HeroCard amount={totalAmount} count={successCount} />
-        <StatCard label="Payments · last 20" value={successCount} total={20} />
-      </div>
+    <div className="space-y-8">
+      <AnalyticsOverview user={user} refreshKey={refreshKey} attentionActions={actions}
+        onRetry={(tx) => retry(tx)} retryingId={retryingId}
+        onOpenOverdue={() => onOpenInvoices('overdue')} onOpenExpenses={() => onOpenTab('expenses')} />
 
-      <div className="flex flex-wrap gap-6 min-w-0 xl:col-start-1 xl:row-start-2">
+      <div className="flex flex-wrap gap-6 min-w-0">
         <PaymentLinkCard url={paymentUrl} onCopied={() => showToast('Payment link copied to clipboard')} />
         <MpesaSetupCard type={biz?.accountType} shortcode={biz?.shortcode} accountNumber={biz?.accountNumber} />
         <ScanToPayCard biz={biz} paymentUrl={paymentUrl} onOpen={() => onOpenTab('links')} showToast={showToast} />
       </div>
 
-      <ChartsAside user={user} heroTotal={totalAmount} refreshKey={refreshKey} onRetry={(tx) => retry(tx)} retryingId={retryingId} actions={actions} />
-
-      <div className="min-w-0 space-y-6 xl:col-start-1 xl:row-start-3 xl:self-start">
+      <div className="grid gap-6 grid-cols-1 xl:grid-cols-2 items-start min-w-0">
         <InvoicesRemindersCard user={user} showToast={showToast} onOpen={onOpenInvoices} />
         <ReconciliationCard user={user} showToast={showToast} onOpen={() => onOpenTab('reports')} refreshKey={refreshKey} />
+      </div>
+
+      <div className="min-w-0">
         <TransactionTable txns={txns} filter={txFilter} onFilter={setTxFilter} retryingId={retryingId}
           onRetry={(tx) => retry(tx)} onRetryNewNumber={actions.onRetryNewNumber} onArchive={actions.onArchive} onDetails={actions.onDetails}
           archivedPanel={<ArchivedTransactions user={user} version={archiveVersion} restoringId={restoringId} onRestore={restore} onDetails={actions.onDetails} />} />
@@ -1427,6 +1428,7 @@ const SETTINGS_SECTIONS = [
   { id: 'email',        label: 'Email Configuration' },
   { id: 'payment',      label: 'Payment Settings' },
   { id: 'reminders',    label: 'Reminder Settings' },
+  { id: 'terms',        label: 'School Terms' },
   { id: 'integrations', label: 'Integrations' },
 ];
 
@@ -1455,6 +1457,7 @@ function SettingsTab({ user, biz, onBizUpdate }) {
         {section === 'email'        && <EmailConfigSection  user={user} biz={biz} />}
         {section === 'payment'      && <><PaymentOptions user={user} biz={biz} /><CardPaymentsOption user={user} biz={biz} /><PaymentSection user={user} biz={biz} /></>}
         {section === 'reminders'    && <ReminderRules user={user} />}
+        {section === 'terms'        && <SchoolTermsSection user={user} showToast={null} />}
         {section === 'integrations' && <IntegrationsSection user={user} biz={biz} />}
       </div>
     </div>

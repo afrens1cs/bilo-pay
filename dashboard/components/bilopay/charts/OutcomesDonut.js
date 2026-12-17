@@ -7,7 +7,7 @@ const ICONS = { success: CheckIcon, pending: PendingIcon, failed: XIcon };
 const pct = (n, total) => (total ? Math.round((n / total) * 100) : 0);
 
 // Donut: outer radius 60 with a 22px ring → inner 49, outer 71.
-export default function OutcomesDonut({ outcomes, count }) {
+export default function OutcomesDonut({ outcomes, count, subtitle }) {
   const reduced = useReducedMotion();
   const total = OUTCOMES.reduce((s, o) => s + (outcomes?.[o.key] || 0), 0);
   const data = OUTCOMES.map((o) => ({ ...o, value: outcomes?.[o.key] || 0 })).filter((d) => d.value > 0);
@@ -16,7 +16,7 @@ export default function OutcomesDonut({ outcomes, count }) {
     : 'No payments yet';
 
   return (
-    <ChartCard labelledBy="outcomes-title" title="Payment outcomes" subtitle={`Based on the ${count} transactions shown`}>
+    <ChartCard labelledBy="outcomes-title" title="Payment outcomes" subtitle={subtitle || `Based on the ${count} transactions shown`}>
       <div className="flex flex-wrap items-center gap-6">
         <div role="img" aria-label={`Payment outcomes: ${summary}.`} className="relative w-[160px] h-[160px] shrink-0 mx-auto sm:mx-0">
           <PieChart width={160} height={160} accessibilityLayer={false}>

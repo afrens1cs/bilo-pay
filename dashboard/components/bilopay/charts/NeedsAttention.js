@@ -26,7 +26,7 @@ export default function NeedsAttention({
       View all
     </a>
   );
-  const subtitle = `${outcomes?.pending || 0} pending and ${outcomes?.failed || 0} failed in the ${count} shown`;
+  const subtitle = `${outcomes?.pending || 0} pending and ${outcomes?.failed || 0} failed in your latest ${count} payment attempts`;
 
   return (
     <ChartCard labelledBy="attention-title" title="Needs attention" action={action} subtitle={subtitle}>

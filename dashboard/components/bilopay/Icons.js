@@ -40,5 +40,6 @@ export const RepeatIcon    = (p) => <Svg {...p}><path d="m17 2 4 4-4 4" /><path 
 export const UploadIcon    = (p) => <Svg {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5M12 3v12" /></Svg>;
 export const PlusIcon      = (p) => <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>;
 export const ReportsIcon   = (p) => <Svg {...p}><path d="M3 3v18h18" /><path d="M7 15l4-4 3 3 5-6" /></Svg>;
+export const WalletIcon    = (p) => <Svg {...p}><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3" /><path d="M21 11h-5a2 2 0 0 0 0 4h5z" /></Svg>;
 export const QrIcon        = (p) => <Svg {...p}><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3" /></Svg>;
 export const ArrowRightIcon = (p) =><Svg {...p}><path d="M5 12h14M13 6l6 6-6 6" /></Svg>;

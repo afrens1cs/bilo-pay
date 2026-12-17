@@ -42,6 +42,7 @@ const recurringRouter     = require('./routes/recurring');
 const publicRouter        = require('./routes/public');
 const reportsRouter       = require('./routes/reports');
 const refundsRouter       = require('./routes/refunds');
+const expensesRouter      = require('./routes/expenses');
 const { errorHandler } = require('./middleware/errorHandler');
 
 const app = express();
@@ -72,6 +73,7 @@ app.use('/assets', (_req, res) => res.sendStatus(404));
 // CSV invoice imports send the file as JSON text: a larger limit for those two
 // routes only (the global parser below then skips the already-parsed body).
 app.use('/api/invoices/import', express.json({ limit: '600kb' }));
+app.use('/api/expenses/import', express.json({ limit: '600kb' }));
 
 // Netlify Functions pass the body as a plain string (after our base64 decode in
 // the function handler). Express's json() middleware only parses when there is
@@ -124,6 +126,7 @@ app.use('/api/customers',    customersRouter);
 app.use('/api/recurring',    recurringRouter);
 app.use('/api/reports',      reportsRouter);
 app.use('/api/refunds',      refundsRouter);
+app.use('/api/expenses',     expensesRouter);
 app.use('/',                 publicRouter);   // /i/:id short links, /api/unsubscribe, /api/sms/optout
 
 // Dev-only email previews (/dev/emails). Never mounted in production.
