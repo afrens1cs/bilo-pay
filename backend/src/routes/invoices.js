@@ -501,6 +501,36 @@ router.get('/:invoiceId/receipt', queryRateLimit, async (req, res) => {
         <td class="item-amount">${formatKES(item.amount)}</td>
       </tr>`).join('');
 
+    // Every payment towards the invoice, and where the latest M-Pesa one came from.
+    const [payments, lastStk] = await Promise.all([
+      db.query('select receipt_number, amount, method, created_at from invoice_payments where invoice_id = $1 order by created_at', [invoiceId]).catch(() => []),
+      db.one(`select phone, account_ref from transactions where invoice_id = $1 and status = 'success' and source = 'stk_push' order by completed_at desc nulls last, created_at desc limit 1`, [invoiceId]).catch(() => null),
+    ]);
+    const methodLabel = (m) => ({ mpesa: 'M-Pesa', pesapal: 'Card / bank (Pesapal)', stripe: 'Card', manual: 'Recorded by school', cash: 'Cash', bank: 'Bank' }[m] || (m ? String(m) : 'Payment'));
+    const fmtDay = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' }) : '');
+    const paymentsHtml = payments.map((pmt) => `
+      <tr>
+        <td class="item-desc">${escHtml(fmtDay(pmt.createdAt))} · ${escHtml(methodLabel(pmt.method))}${pmt.receiptNumber ? ` · <span style="font-family:monospace">${escHtml(pmt.receiptNumber)}</span>` : ''}</td>
+        <td class="item-amount">${formatKES(pmt.amount)}</td>
+      </tr>`).join('');
+    const subtotal = Number(invoice.totalAmount) || 0;
+    const adjustments = [
+      ['Discount', Number(invoice.discountApplied) || 0],
+      ['Credit applied', Number(invoice.creditApplied) || 0],
+      ['Credit notes', Number(invoice.creditedAmount) || 0],
+    ].filter(([, v]) => v > 0);
+    const summaryHtml = [
+      adjustments.length && subtotal > 0 ? `<tr><td class="item-desc">Subtotal</td><td class="item-amount">${formatKES(subtotal)}</td></tr>` : '',
+      ...adjustments.map(([k, v]) => `<tr><td class="item-desc">${k}</td><td class="item-amount" style="color:#16a34a">−${formatKES(v)}</td></tr>`),
+      `<tr class="sum"><td class="item-desc">Total invoice amount</td><td class="item-amount">${formatKES(invoice.amountDue)}</td></tr>`,
+      `<tr><td class="item-desc">Total paid</td><td class="item-amount" style="color:#16a34a">−${formatKES(invoice.amountPaid)}</td></tr>`,
+      `<tr class="sum"><td class="item-desc">Balance due</td><td class="item-amount" style="color:${fullyPaid ? '#16a34a' : '#d97706'}">${formatKES(Math.max(0, balance))}</td></tr>`,
+    ].join('');
+    const last4 = String(lastStk?.phone || '').replace(/\D/g, '').slice(-4);
+    const paidTo = biz?.shortcode
+      ? (biz.accountType === 'till' ? `Till ${biz.shortcode}` : `Paybill ${biz.shortcode}${lastStk?.accountRef ? ` · Acc. ${lastStk.accountRef}` : ''}`)
+      : '';
+
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -535,6 +565,7 @@ router.get('/:invoiceId/receipt', queryRateLimit, async (req, res) => {
     .breakdown td { padding: 10px 16px; font-size: 13px; }
     .item-desc { color: #374151; }
     .item-amount { text-align: right; color: #111827; font-weight: 600; white-space: nowrap; }
+    .breakdown tr.sum td { border-top: 1px solid #e5e7eb; font-weight: 700; }
 
     .balance-warning { margin: 0 32px 24px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 12px 16px; font-size: 13px; color: #92400e; }
 
@@ -572,17 +603,22 @@ router.get('/:invoiceId/receipt', queryRateLimit, async (req, res) => {
   <div class="details">
     <div class="row"><span class="key">M-Pesa Receipt No.</span><span class="val">${escHtml(invoice.receiptNumber || 'Confirmed, number to follow')}</span></div>
     <div class="row"><span class="key">Invoice No.</span><span class="val">${escHtml(invoice.invoiceNumber)}</span></div>
-    <div class="row"><span class="key">Paid by</span><span class="val" style="font-family:inherit">${escHtml(invoice.parentName)}</span></div>
     ${students.length > 0 ? `<div class="row"><span class="key">Student(s)</span><span class="val" style="font-family:inherit">${students.map(escHtml).join(', ')}</span></div>` : ''}
-    <div class="row"><span class="key">Payment method</span><span class="val" style="font-family:inherit">M-Pesa STK Push</span></div>
+    <div class="row"><span class="key">Parent / guardian</span><span class="val" style="font-family:inherit">${escHtml(invoice.parentName || '—')}</span></div>
+    ${invoice.parentPhone ? `<div class="row"><span class="key">Parent phone</span><span class="val">${escHtml(invoice.parentPhone)}</span></div>` : ''}
+    <div class="row"><span class="key">Payment method</span><span class="val" style="font-family:inherit">${escHtml(payments.length ? [...new Set(payments.map((x) => methodLabel(x.method)))].join(', ') : 'M-Pesa')}</span></div>
+    ${paidTo ? `<div class="row"><span class="key">Paid to</span><span class="val" style="font-family:inherit">${escHtml(paidTo)}</span></div>` : ''}
+    ${last4.length === 4 ? `<div class="row"><span class="key">Paid from</span><span class="val">••••${escHtml(last4)}</span></div>` : ''}
     <div class="row"><span class="key">Total invoice amount</span><span class="val" style="font-family:inherit">${formatKES(invoice.amountDue)}</span></div>
+    <div class="row"><span class="key">Total paid</span><span class="val" style="font-family:inherit">${formatKES(invoice.amountPaid)}</span></div>
     ${Number(invoice.refundedAmount) > 0 ? `<div class="row"><span class="key">Refunded</span><span class="val" style="font-family:inherit">−${formatKES(invoice.refundedAmount)}</span></div>` : ''}
-    ${!fullyPaid ? `<div class="row"><span class="key" style="color:#d97706">Remaining balance</span><span class="val" style="color:#d97706;font-family:inherit">${formatKES(balance)}</span></div>` : ''}
+    <div class="row"><span class="key" style="color:${fullyPaid ? '#16a34a' : '#d97706'}">Balance due</span><span class="val" style="color:${fullyPaid ? '#16a34a' : '#d97706'};font-family:inherit">${formatKES(Math.max(0, balance))}</span></div>
   </div>
 
   <div class="breakdown">
     <div class="breakdown-title">Fee breakdown</div>
-    <table><tbody>${lineItemsHtml}</tbody></table>
+    <table><tbody>${lineItemsHtml}${summaryHtml}</tbody></table>
+    ${paymentsHtml ? `<div class="breakdown-title" style="margin-top:18px">Payments received</div><table><tbody>${paymentsHtml}</tbody></table>` : ''}
   </div>
 
   ${!fullyPaid ? `<div class="balance-warning">⚠️ A balance of <strong>${formatKES(balance)}</strong> remains unpaid. Please settle before the due date.</div>` : ''}

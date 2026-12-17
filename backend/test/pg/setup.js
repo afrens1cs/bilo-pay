@@ -36,7 +36,7 @@ let queryAnswer = () => ({ ResultCode: '0', ResultDesc: 'The service request is 
 
 const email = require('../../src/services/email');
 email.sendReceiptEmail = async (a) => { calls.emails.push({ kind: 'invoice', to: a.to, receipt: a.receiptNumber }); };
-email.sendPaymentReceiptEmail = async (a) => { calls.emails.push({ kind: 'payment', to: a.to, receipt: a.receiptNumber }); };
+email.sendPaymentReceiptEmail = async (a) => { calls.emails.push({ kind: 'payment', to: a.to, receipt: a.receiptNumber, studentName: a.studentName || null }); };
 require('../../src/services/qbSync').syncQB = async (op, a) => { calls.qb.push({ op, receipt: a.receiptNumber }); };
 require('../../src/services/ghlOAuth').markInvoicePaid = async (a) => { calls.ghlInvoice.push(a); };
 const ghl = require('../../src/services/ghl');
@@ -56,6 +56,7 @@ daraja.initiateSTKPush = async (args) => {
     merchantRequestId: `mr_${id}`, invoiceId: args.invoiceId || null,
     retryOf: args.retry?.retryOf || null, attempt: args.retry?.attempt || 1,
     rootCheckoutId: args.retry?.rootCheckoutId || id,
+    studentName: args.studentName || null, customerName: args.customerName || null, customerEmail: args.customerEmail || null,
   }, { returning: null });
   return { success: true, checkoutRequestId: id };
 };

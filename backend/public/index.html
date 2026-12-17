@@ -230,6 +230,17 @@
             <button id="tab-card"  type="button" onclick="switchTab('card')"  class="tab">Card / Bank Transfer</button>
           </div>
 
+          <!-- Who is paying and for whom (payment links without an invoice) -->
+          <div class="field hidden" id="parent-field">
+            <label for="parent-name">Parent’s full name <span id="parent-optional" class="opt">(optional)</span></label>
+            <input id="parent-name" class="input" type="text" maxlength="120" placeholder="e.g. Jane Wanjiru Mwangi" autocomplete="name">
+          </div>
+          <div class="field hidden" id="student-field">
+            <label for="student-name">Student’s full name <span id="student-optional" class="opt">(optional)</span></label>
+            <input id="student-name" class="input" type="text" maxlength="120" placeholder="e.g. Amani Wanjiru Mwangi" autocomplete="off" aria-describedby="student-hint">
+            <p id="student-hint" class="hint">Shown on your receipt so the school knows whose fees these are</p>
+          </div>
+
           <!-- M-Pesa form -->
           <div id="mpesa-form">
             <div class="field">
@@ -383,6 +394,21 @@
         }
 
         if (!invoiceData && presetAmount) document.getElementById('amount').value = presetAmount;
+        if (!invoiceStudentNames().length) {
+          document.getElementById('student-field').classList.remove('hidden');
+          if (!invoiceData) document.getElementById('parent-field').classList.remove('hidden');
+          if (studentRequired()) {
+            document.getElementById('parent-optional').classList.add('hidden');
+            document.getElementById('parent-name').required = true;
+            document.getElementById('student-optional').classList.add('hidden');
+            document.getElementById('student-name').required = true;
+            document.getElementById('student-hint').textContent = 'Used as the M-Pesa account number and shown on your receipt';
+          }
+          const presetParent = params.get('parent');
+          if (presetParent) document.getElementById('parent-name').value = presetParent.slice(0, 120);
+          const presetStudent = params.get('student');
+          if (presetStudent) document.getElementById('student-name').value = presetStudent.slice(0, 120);
+        }
         if (presetPhone) document.getElementById('phone').value = presetPhone;
 
         let resolvedEmail = presetEmail || (invoiceData?.parentEmail) || null;
@@ -541,6 +567,40 @@
       tabCard.setAttribute('aria-pressed', String(tab === 'card'));
     }
 
+    // ── Student ──────────────────────────────────────────────────────────────
+
+    function invoiceStudentNames() {
+      return (invoiceData?.students || []).map((s) => s && s.studentName).filter(Boolean);
+    }
+    // A Paybill paid to the student's name needs one unless the invoice names them.
+    function studentRequired() {
+      return !!bizConfig?.studentNameRequired && !invoiceData && !ghlInvoiceId;
+    }
+    function typedStudent() {
+      return document.getElementById('student-name').value.replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+    // Who the payment is for, for the success message.
+    function paidForLabel() {
+      const names = invoiceStudentNames();
+      return names.length ? names.join(', ') : typedStudent();
+    }
+    function typedParent() {
+      return document.getElementById('parent-name').value.replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+    function checkStudent() {
+      if (studentRequired() && !typedParent()) {
+        alert('Enter the parent’s full name');
+        document.getElementById('parent-name').focus();
+        return false;
+      }
+      if (studentRequired() && !typedStudent()) {
+        alert('Enter the student’s full name');
+        document.getElementById('student-name').focus();
+        return false;
+      }
+      return true;
+    }
+
     // Mirrors the server's check: never more than the balance, at least the minimum.
     function amountProblem(amount) {
       if (!invoiceData) return null;
@@ -576,6 +636,7 @@
       const email  = document.getElementById('mpesa-email').value.trim() || null;
       const amount = parseInt(document.getElementById('amount').value, 10);
 
+      if (!checkStudent()) return;
       if (!phone)  { alert('Enter your M-Pesa phone number'); return; }
       if (!amount) { alert('Enter a valid amount'); return; }
       const problem = amountProblem(amount);
@@ -589,7 +650,8 @@
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ businessId, amount,
             description: (invoiceData?.invoiceNumber || presetDesc).slice(0,13),
-            customerPhone: phone, customerEmail: email, invoiceId, ghlInvoiceId, ghlContactId, retryOf }),
+            customerPhone: phone, customerEmail: email, invoiceId, ghlInvoiceId, ghlContactId, retryOf,
+            studentName: typedStudent() || null, customerName: invoiceData ? null : (typedParent() || null) }),
         });
         const data = await res.json();
         setMpesaBtn(false);
@@ -632,7 +694,8 @@
           const data = await res.json();
           if (data.status === 'success') {
             clearInterval(pollTimer);
-            showStatus('success','Payment received!','Thank you', data.receiptNumber ? 'Receipt ' + data.receiptNumber : null);
+            const forWhom = paidForLabel();
+            showStatus('success','Payment received!', forWhom ? 'Thank you. Paid for ' + forWhom : 'Thank you', data.receiptNumber ? 'Receipt ' + data.receiptNumber : null);
           } else if (data.status === 'failed' || data.status === 'timed_out' || data.status === 'cancelled') {
             clearInterval(pollTimer);
             // A plain-language reason from the server (never a raw M-Pesa code).
@@ -647,6 +710,7 @@
     // ── Pesapal ──────────────────────────────────────────────────────────────
 
     async function submitPesapal() {
+      if (!checkStudent()) return;
       // Resolve amount
       let amount;
       if (invoiceData?.partialPaymentAllowed) {
@@ -672,9 +736,10 @@
             invoiceId,
             amount,
             description:  invoiceData?.invoiceNumber || presetDesc || 'Payment',
-            parentName:   invoiceData?.parentName  || '',
+            parentName:   invoiceData?.parentName  || typedParent() || '',
             parentEmail:  document.getElementById('mpesa-email').value.trim() || invoiceData?.parentEmail || presetEmail || '',
             parentPhone:  document.getElementById('phone').value.trim() || invoiceData?.parentPhone || presetPhone || '',
+            studentName:  typedStudent() || null,
           }),
         });
         const data = await res.json();

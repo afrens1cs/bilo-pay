@@ -136,6 +136,8 @@ async function retryPayment({ businessId, checkoutRequestId, phone: newPhone = n
     invoiceId: original.invoiceId || null,
     ghlInvoiceId: original.ghlInvoiceId || null,
     customerEmail: original.customerEmail || null,
+    studentName: original.studentName || null,
+    customerName: original.customerName || null,
     retry: {
       retryOf: checkoutRequestId,
       rootCheckoutId: original.rootCheckoutId || checkoutRequestId,

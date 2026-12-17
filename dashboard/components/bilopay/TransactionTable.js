@@ -87,7 +87,10 @@ export default function TransactionTable({
               const flag = ['failed', 'timed_out'].includes(tx.status) && handlingFor(tx).flag === 'mpesa_settings';
               return (
                 <div role="row" key={id} className={`${COLS} py-4 border-b border-rule last:border-b-0`}>
-                  <span role="cell" className="font-mono text-sm text-ink">{maskPhone(tx.phone)}</span>
+                  <span role="cell" className="min-w-0">
+                    <span className="block font-mono text-sm text-ink">{maskPhone(tx.phone)}</span>
+                    {tx.studentName && <span className="block mt-0.5 truncate text-xs text-muted" title={tx.studentName}>{tx.studentName}</span>}
+                  </span>
                   <span role="cell" className="font-bold text-ink whitespace-nowrap">{kes(tx.amount)}</span>
                   <span role="cell" className="font-mono text-sm text-muted truncate">{tx.receiptNumber || '—'}</span>
                   <span role="cell" className="min-w-0">

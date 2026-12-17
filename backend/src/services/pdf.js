@@ -21,6 +21,15 @@ const shortPayLink = (invoice, paymentUrl) => {
 };
 
 // Schools list students; other businesses show the invoice's reference.
+// "Or pay on M-Pesa: Paybill 4122761 · Account: Amani Mwangi" (null without a shortcode).
+function mpesaPayLine(biz, invoice) {
+  const number = String(biz?.shortcode || '').trim();
+  if (!number) return null;
+  if (biz.accountType === 'till') return `Or pay on M-Pesa: Buy Goods till ${number}`;
+  const student = (invoice?.students || []).map((x) => x && String(x.studentName || '').trim()).find(Boolean);
+  return `Or pay on M-Pesa: Paybill ${number} · Account: ${biz.accountNumber || student || "student's full name"}`;
+}
+
 const forLabelOf = (invoice) => ((invoice.students || []).some((s) => s.studentName) ? 'Student(s)' : 'For');
 const axios       = require('axios');
 
@@ -166,7 +175,7 @@ function buildModern({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate,
   if (students.length) billLines.push(`${forLabelOf(invoice)}: ${students.join(', ')}`);
   const boxH = 20 + 18 + (billLines.length * 14) + 12;
   doc.rect(M, y, CW, boxH).fill(theme.light);
-  doc.fillColor('#9ca3af').font('Helvetica').fontSize(8).text('BILL TO', M + 14, y + 12);
+  doc.fillColor('#9ca3af').font('Helvetica').fontSize(8).text('PARENT / GUARDIAN', M + 14, y + 12);
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(12).text(invoice.parentName || '', M + 14, y + 24);
   let billY = y + 38;
   billLines.forEach((line) => {
@@ -199,7 +208,7 @@ function buildModern({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate,
     doc.rect(M, y, CW, 28).fill('#f0fdf4');
     doc.fillColor('#16a34a').font('Helvetica').fontSize(10).text(adj.label, M + 12, y + 9, { width: CW - 95 });
     doc.fillColor('#16a34a').font('Helvetica-Bold').fontSize(10)
-      .text(`−${fmtKES(adj.amount)}`, W - M - 75, y + 9, { width: 65, align: 'right' });
+      .text(`- ${fmtKES(adj.amount)}`, W - M - 75, y + 9, { width: 65, align: 'right' });
     y += 28;
   }
 
@@ -209,7 +218,7 @@ function buildModern({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate,
   doc.rect(M, y, CW, 40).fill(theme.light);
   doc.fillColor(theme.primary).font('Helvetica-Bold').fontSize(13).text(totalDue(invoice).label, M + 12, y + 13);
   doc.fillColor(theme.primary).font('Helvetica-Bold').fontSize(16)
-    .text(fmtKES(totalDue(invoice).amount), W - M - 85, y + 11, { width: 75, align: 'right' });
+    .text(fmtKES(totalDue(invoice).amount), W - M - 170, y + 11, { width: 160, align: 'right' });
   y += 40 + 30;
 
   // Payment button
@@ -223,6 +232,11 @@ function buildModern({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate,
   y += btnH + 8;
   doc.fillColor('#9ca3af').font('Helvetica').fontSize(7)
     .text(shortPayLink(invoice, paymentUrl), M, y, { width: CW, align: 'center' });
+  const payLine = mpesaPayLine(biz, invoice);
+  if (payLine) {
+    y += 12;
+    doc.fillColor('#374151').font('Helvetica-Bold').fontSize(8).text(payLine, M, y, { width: CW, align: 'center' });
+  }
 
   // Footer
   y += 20;
@@ -275,7 +289,7 @@ function buildClassic({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
   // Bill to + issue date row
   const colW = CW * 0.55;
   doc.rect(M, y, colW, 75).fillOpacity(1).fill('#f8fafc');
-  doc.fillColor('#94a3b8').font('Helvetica').fontSize(8).text('BILL TO', M + 14, y + 12);
+  doc.fillColor('#94a3b8').font('Helvetica').fontSize(8).text('PARENT / GUARDIAN', M + 14, y + 12);
   doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(12).text(invoice.parentName || '', M + 14, y + 24);
   let bY = y + 39;
   [invoice.parentEmail, invoice.parentPhone, students.length ? `${forLabelOf(invoice)}: ${students.join(', ')}` : null]
@@ -320,7 +334,7 @@ function buildClassic({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
     doc.rect(M, y, CW, rH).fill('#f0fdf4');
     doc.fillColor('#16a34a').font('Helvetica').fontSize(10).text(adj.label, M + 12, y + 9, { width: colDesc - 20 });
     doc.fillColor('#16a34a').font('Helvetica-Bold').fontSize(10)
-      .text(`−${fmtKES(adj.amount)}`, M + colDesc, y + 9, { width: colAmt - 12, align: 'right' });
+      .text(`- ${fmtKES(adj.amount)}`, M + colDesc, y + 9, { width: colAmt - 12, align: 'right' });
     y += rH;
   }
 
@@ -342,6 +356,11 @@ function buildClassic({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
   y += btnH + 8;
   doc.fillColor('#94a3b8').font('Helvetica').fontSize(7)
     .text(shortPayLink(invoice, paymentUrl), M, y, { width: CW, align: 'center' });
+  const payLine = mpesaPayLine(biz, invoice);
+  if (payLine) {
+    y += 12;
+    doc.fillColor('#374151').font('Helvetica-Bold').fontSize(8).text(payLine, M, y, { width: CW, align: 'center' });
+  }
 
   // Footer
   y += 20;
@@ -396,7 +415,7 @@ function buildMinimal({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
   y += (dueDate ? 62 : 38) + 20;
 
   // Bill to
-  doc.fillColor('#9ca3af').font('Helvetica').fontSize(8).text('BILL TO', M, y);
+  doc.fillColor('#9ca3af').font('Helvetica').fontSize(8).text('PARENT / GUARDIAN', M, y);
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(12).text(invoice.parentName || '', M, y + 12);
   let bY = y + 26;
   [invoice.parentEmail, invoice.parentPhone, students.length ? `${forLabelOf(invoice)}: ${students.join(', ')}` : null]
@@ -430,7 +449,7 @@ function buildMinimal({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
     const rH = 26;
     doc.fillColor('#16a34a').font('Helvetica').fontSize(10).text(adj.label, M, y + 8, { width: CW - 90 });
     doc.fillColor('#16a34a').font('Helvetica-Bold').fontSize(10)
-      .text(`−${fmtKES(adj.amount)}`, W - M - 80, y + 8, { width: 80, align: 'right' });
+      .text(`- ${fmtKES(adj.amount)}`, W - M - 80, y + 8, { width: 80, align: 'right' });
     y += rH;
     doc.moveTo(M, y).lineTo(W - M, y).strokeColor('#f3f4f6').lineWidth(0.5).stroke();
   }
@@ -442,7 +461,7 @@ function buildMinimal({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
   // Total
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(14).text(totalDue(invoice).label, M, y + 12);
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(17)
-    .text(fmtKES(totalDue(invoice).amount), W - M - 90, y + 10, { width: 90, align: 'right' });
+    .text(fmtKES(totalDue(invoice).amount), W - M - 170, y + 10, { width: 170, align: 'right' });
   y += 45;
 
   // Payment — outlined button (minimalist)
@@ -456,6 +475,11 @@ function buildMinimal({ doc, biz, invoice, theme, paymentUrl, logoImg, issueDate
   y += btnH + 8;
   doc.fillColor('#9ca3af').font('Helvetica').fontSize(7)
     .text(shortPayLink(invoice, paymentUrl), M, y, { width: CW, align: 'center' });
+  const payLine = mpesaPayLine(biz, invoice);
+  if (payLine) {
+    y += 12;
+    doc.fillColor('#374151').font('Helvetica-Bold').fontSize(8).text(payLine, M, y, { width: CW, align: 'center' });
+  }
 
   // Footer
   y += 22;

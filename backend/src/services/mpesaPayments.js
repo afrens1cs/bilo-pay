@@ -143,12 +143,14 @@ async function recordStkSuccess({ businessId, txData, receiptNumber = null, amou
         if (invoice) {
           await sendReceiptEmail({
             biz, invoice, amountPaid: paid, receiptNumber: reference, referenceLabel, to: receiptTo,
+            payerPhone: txData.phone || null, accountRef: txData.accountRef || null,
             receiptUrl: `${BASE_URL}/api/invoices/${txData.invoiceId}/receipt`,
           });
         } else {
           await sendPaymentReceiptEmail({
             biz, to: receiptTo, payerName: txData.customerName || null, amountPaid: paid,
-            receiptNumber: reference, referenceLabel,
+            receiptNumber: reference, referenceLabel, studentName: txData.studentName || null,
+            payerPhone: txData.phone || null, accountRef: txData.accountRef || null,
           });
         }
       }

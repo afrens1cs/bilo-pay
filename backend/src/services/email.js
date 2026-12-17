@@ -86,13 +86,50 @@ function logoUrlFor(linkUrl) {
 function studentsOf(invoice) {
   return (invoice.students || []).map((s) => s.studentName).filter(Boolean).join(', ') || invoice.reference || '';
 }
+// Labelled like the PDF: "Student(s)" when the invoice names students.
+function forLabelOf(invoice) {
+  if (invoice.forLabel) return invoice.forLabel;
+  return (invoice.students || []).some((s) => s && s.studentName) ? 'Student(s)' : 'For';
+}
 
-// Line items plus the discount / credit rows the old emails showed.
+// Fee lines only; discounts, credits and payments go in the template's summary.
 function itemsOf(invoice) {
-  const items = (invoice.lineItems || []).map((i) => ({ description: i.description, amount: Number(i.amount) || 0 }));
-  if (invoice.discountApplied > 0) items.push({ description: 'Discount applied', amount: -invoice.discountApplied });
-  if (invoice.creditApplied > 0)   items.push({ description: 'Credit applied',   amount: -invoice.creditApplied });
-  return items;
+  return (invoice.lineItems || []).map((i) => ({ description: i.description, amount: Number(i.amount) || 0 }));
+}
+
+// Amount breakdown shared by the invoice and receipt emails.
+function amountsOf(invoice) {
+  const subtotal = Number(invoice.totalAmount);
+  return {
+    subtotal:    Number.isFinite(subtotal) && subtotal > 0 ? subtotal : null,
+    discount:    Number(invoice.discountApplied) || 0,
+    credit:      Number(invoice.creditApplied) || 0,
+    creditNotes: Number(invoice.creditedAmount) || 0,
+  };
+}
+
+// How to pay without the link: the Paybill (account = fixed account number,
+// else the student's full name) or the Till.
+function payDetailsOf(biz, invoice) {
+  const number = String(biz?.shortcode || '').trim();
+  if (!number) return null;
+  if (biz.accountType === 'till') return { method: 'till', number };
+  const student = (invoice?.students || []).map((x) => x && String(x.studentName || '').trim()).find(Boolean);
+  return { method: 'paybill', number, account: biz.accountNumber || student || 'Student’s full name' };
+}
+
+// "Paybill 4122761 · Acc. Amani Mwangi" — where an M-Pesa payment went.
+function paidToOf(biz, accountRef) {
+  const number = String(biz?.shortcode || '').trim();
+  if (!number) return null;
+  if (biz.accountType === 'till') return `Till ${number}`;
+  return accountRef ? `Paybill ${number} · Acc. ${accountRef}` : `Paybill ${number}`;
+}
+
+// Stored phones are pre-masked ("********5678"); show the last 4 only.
+function maskedPhone(phone) {
+  const last4 = String(phone || '').replace(/\D/g, '').slice(-4);
+  return last4.length === 4 ? `••••${last4}` : null;
 }
 
 function validDate(v) {
@@ -114,9 +151,13 @@ async function sendInvoiceEmail({ biz, invoice, paymentUrl, pdfBuffer, updated =
     issueDate:       validDate(invoice.issueDate ? `${invoice.issueDate}T09:00:00Z` : null) || validDate(invoice.createdAt) || new Date(),
     dueDate:         invoice.dueDate || null,
     billedTo:        { name: invoice.parentName, email: invoice.parentEmail, phone: invoice.parentPhone },
-    forLabel:        invoice.forLabel || 'For',
+    forLabel:        forLabelOf(invoice),
     forValue:        studentsOf(invoice),
     items:           itemsOf(invoice),
+    ...amountsOf(invoice),
+    amountPaid:      Number(invoice.amountPaid) || 0,
+    balanceDue:      Math.max(0, (Number(invoice.amountDue) || 0) - (Number(invoice.amountPaid) || 0)),
+    pay:             payDetailsOf(biz, invoice),
     partialPayments: !!(invoice.partialPaymentAllowed || biz.allowPartialPayments),
     minimumPayment:  invoice.minimumPayment || biz.minimumPartialPayment || null,
     payUrl:          paymentUrl,
@@ -145,7 +186,7 @@ async function sendInvoiceEmail({ biz, invoice, paymentUrl, pdfBuffer, updated =
 
 // ── Receipt email ─────────────────────────────────────────────────────────────
 
-async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, receiptUrl, paymentMethod = 'M-Pesa', paidAt = new Date(), referenceLabel, to = null }) {
+async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, receiptUrl, paymentMethod = 'M-Pesa', paidAt = new Date(), referenceLabel, to = null, payerPhone = null, accountRef = null }) {
   const recipient = to || invoice.parentEmail;
   if (!emailEnabled()) throw new EmailNotConfiguredError();
   const { html, text } = await renderTemplate('receipt', {
@@ -159,12 +200,16 @@ async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, recei
     referenceLabel,
     invoiceNo:          invoice.invoiceNumber,
     paidBy:             invoice.parentName,
-    forLabel:           invoice.forLabel || 'For',
+    forLabel:           forLabelOf(invoice),
     forValue:           studentsOf(invoice),
     paymentMethod,
     totalInvoiceAmount: invoice.amountDue,
     items:              itemsOf(invoice),
+    ...amountsOf(invoice),
+    totalPaid:          Number(invoice.amountPaid) || 0,
     balanceDue:         Math.max(0, (invoice.amountDue || 0) - (invoice.amountPaid || 0)),
+    payerPhone:         maskedPhone(payerPhone),
+    paidTo:             /m-?pesa/i.test(paymentMethod) ? paidToOf(biz, accountRef) : null,
     kraPin:             biz.kraPin,
     receiptUrl,
     logoUrl:            logoUrlFor(receiptUrl),
@@ -183,7 +228,7 @@ async function sendReceiptEmail({ biz, invoice, amountPaid, receiptNumber, recei
 // ── Receipt for a payment with no invoice ─────────────────────────────────────
 // Payment-page, card and Stripe payments carry the payer's email but no
 // invoice; they get the same receipt without the invoice details.
-async function sendPaymentReceiptEmail({ biz, to, payerName = null, amountPaid, currency = 'KES', receiptNumber, paymentMethod = 'M-Pesa', description = null, paidAt = new Date(), referenceLabel }) {
+async function sendPaymentReceiptEmail({ biz, to, payerName = null, amountPaid, currency = 'KES', receiptNumber, paymentMethod = 'M-Pesa', description = null, paidAt = new Date(), referenceLabel, studentName = null, payerPhone = null, accountRef = null }) {
   if (!emailEnabled()) throw new EmailNotConfiguredError();
   const { html, text } = await renderTemplate('receipt', {
     businessName:    biz.name || 'Your School',
@@ -195,8 +240,12 @@ async function sendPaymentReceiptEmail({ biz, to, payerName = null, amountPaid, 
     mpesaReceiptNo:  receiptNumber,
     referenceLabel,
     paidBy:          payerName,
+    forLabel:        'Student',
+    forValue:        studentName || null,
     description,
     paymentMethod,
+    payerPhone:      maskedPhone(payerPhone),
+    paidTo:          /m-?pesa/i.test(paymentMethod) ? paidToOf(biz, accountRef) : null,
     kraPin:          biz.kraPin,
     logoUrl:         logoUrlFor(process.env.APP_BASE_URL),
   });
@@ -283,4 +332,4 @@ async function sendCreditNoteEmail({ biz, invoice, creditNote }) {
   console.log(`[Email] Credit note ${creditNote.creditNoteNumber} sent to ${invoice.parentEmail}`);
 }
 
-module.exports = { sendMail, sendInvoiceEmail, sendReceiptEmail, sendPaymentReceiptEmail, sendReminderEmail, sendCreditNoteEmail, emailEnabled, EmailNotConfiguredError };
+module.exports = { payDetailsOf, paidToOf, maskedPhone, sendMail, sendInvoiceEmail, sendReceiptEmail, sendPaymentReceiptEmail, sendReminderEmail, sendCreditNoteEmail, emailEnabled, EmailNotConfiguredError };

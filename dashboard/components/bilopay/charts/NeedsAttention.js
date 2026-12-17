@@ -46,6 +46,7 @@ export default function NeedsAttention({
               <li key={r.id || i} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3">
                 <div className="min-w-[96px] flex-1">
                   <p className="font-mono text-sm text-ink whitespace-nowrap">{maskPhone(r.phoneLast4)}</p>
+                  {r.studentName && <p className="truncate text-xs text-ink" title={r.studentName}>{r.studentName}</p>}
                   <p className="text-xs text-muted">{when(r.createdAt)}</p>
                 </div>
                 <span className="font-bold text-ink whitespace-nowrap">{kes(r.amount)}</span>

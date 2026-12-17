@@ -5,3 +5,5 @@ export type { Detail } from './DetailRows';
 export { ItemsBox } from './ItemsBox';
 export { Button } from './Button';
 export { Footer, FooterLine } from './Footer';
+export { PayInstructions } from './PayInstructions';
+export type { PayDetails } from './PayInstructions';

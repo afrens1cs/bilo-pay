@@ -7,6 +7,7 @@ const { syncQB } = require('../services/qbSync');
 const { cardPaymentsAllowed } = require('../lib/paymentMethods');
 const { receiptDocId } = require('../lib/money');
 const { recordPesapalOrder, recordPesapalOutcome } = require('../services/pesapalPayments');
+const { cleanStudentName, invoiceStudents } = require('../lib/studentName');
 
 const router   = express.Router();
 const BASE_URL = process.env.APP_BASE_URL || 'http://localhost:3001';
@@ -53,6 +54,7 @@ async function processPayment(merchantRef, trackingId) {
             amountPaid: Number(status.amount), currency: status.currency || 'KES',
             receiptNumber: `PSP-${status.confirmation_code || trackingId}`,
             paymentMethod: 'Card / bank transfer (Pesapal)', description: row.accountRef || null,
+            studentName: row.studentName || null,
           });
         }
       } catch (e) { console.error(`[Pesapal] Receipt email failed: ${pesapalErr(e)}`); }
@@ -111,6 +113,7 @@ async function processPayment(merchantRef, trackingId) {
 
 router.post('/initiate', async (req, res) => {
   const { businessId, invoiceId, amount, description, parentName, parentEmail, parentPhone } = req.body;
+  let studentName = cleanStudentName(typeof req.body.studentName === 'string' ? req.body.studentName : '') || null;
 
   if (!businessId || !amount) {
     return res.status(400).json({ success: false, error: 'businessId and amount are required' });
@@ -131,6 +134,7 @@ router.post('/initiate', async (req, res) => {
       }
       const problem = checkPaymentAmount(invoice, biz, Number(amount));
       if (problem) return res.status(400).json({ success: false, error: problem });
+      studentName = invoiceStudents(invoice) || studentName;
     }
 
     const merchantRef = makeMerchantRef(invoiceId, businessId);
@@ -148,7 +152,7 @@ router.post('/initiate', async (req, res) => {
     // Saved before the customer is sent to Pesapal, so every checkout is on record.
     await recordPesapalOrder({
       trackingId: result.orderTrackingId, merchantRef, businessId, invoiceId,
-      amount, description, parentName, parentEmail, parentPhone,
+      amount, description, parentName, parentEmail, parentPhone, studentName,
     });
 
     return res.json({ success: true, redirectUrl: result.redirectUrl, orderTrackingId: result.orderTrackingId });

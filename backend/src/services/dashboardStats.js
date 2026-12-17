@@ -93,6 +93,7 @@ function buildDashboardStats(allTxns, { now = new Date(), archivedCount = 0 } = 
     .map((r) => ({
       id: r.checkoutRequestId || r.transactionId || r.id || null,
       phoneLast4: String(r.phone || '').replace(/\D/g, '').slice(-4) || null,
+      studentName: r.studentName || null,
       amount: amountOf(r),
       status: r.status === 'timed_out' ? 'timed_out' : r._status,
       reason: attentionReason(r),

@@ -107,6 +107,7 @@ export function TxDetailsDialog({ tx, onClose, actions }) {
         </p>
       )}
       <dl className="mt-4 divide-y divide-rule">
+        {tx.studentName && <Row k="Student">{tx.studentName}</Row>}
         <Row k="Phone"><span className="font-mono">{tx.phoneLast4 ? maskPhone(tx.phoneLast4) : maskPhone(tx.phone)}</span></Row>
         <Row k="Receipt"><span className="font-mono">{tx.receiptNumber || '—'}</span></Row>
         <Row k="Date">{fmtDateTime(tx.createdAt)}</Row>

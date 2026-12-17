@@ -9,6 +9,7 @@ const { getInvoice, checkPaymentAmount } = require('../services/invoices');
 const { checkStkLimit } = require('../services/stkRateLimit');
 const { linkFor } = require('../services/paymentRetry');
 const { getClientIP } = require('../middleware/mpesaSecurity');
+const { cleanStudentName, studentNameRequired } = require('../lib/studentName');
 const axios = require('axios');
 
 const GHL_BASE = 'https://services.leadconnectorhq.com';
@@ -43,6 +44,8 @@ router.get('/config/:businessId', queryRateLimit, async (req, res) => {
       acceptsPesapal:  cardPaymentsAllowed(biz),
       // Whether this server can offer cards at all (dashboard shows "coming soon" if not).
       cardPaymentsAvailable: pesapalConfigured(),
+      // A Paybill paid to the student's name: the payment link must ask for it.
+      studentNameRequired: studentNameRequired(biz),
     });
   } catch (e) {
     console.error(`[Route /payment/config] Error: ${e.message}`);
@@ -64,12 +67,16 @@ router.post(
     body('ghlContactId').optional({ nullable: true }).isString(),
     body('customerEmail').optional({ nullable: true }).isEmail().normalizeEmail(),
     body('retryOf').optional({ nullable: true }).isString().isLength({ max: 100 }),
+    body('customerName').optional({ nullable: true }).isString().isLength({ max: 120 }).withMessage('Parent name is too long'),
+    body('studentName').optional({ nullable: true }).isString().isLength({ max: 120 }).withMessage('Student name is too long'),
   ],
   async (req, res) => {
     const err = validationErrors(req, res);
     if (err) return;
 
     const { businessId, amount, description, customerPhone, invoiceId, ghlInvoiceId, customerEmail, retryOf } = req.body;
+    const studentName = cleanStudentName(req.body.studentName) || null;
+    const customerName = cleanStudentName(req.body.customerName) || null; // the parent / payer
 
     try {
       const biz = await getBusinessCredentials(businessId);
@@ -86,6 +93,11 @@ router.post(
         }
         const problem = checkPaymentAmount(invoice, biz, Number(amount));
         if (problem) return res.status(400).json({ success: false, error: problem });
+      } else if (!ghlInvoiceId && studentNameRequired(biz) && !studentName) {
+        // Paid to the student's name: without one the school can't tell whose fees these are.
+        return res.status(400).json({ success: false, error: 'Enter the student’s full name.' });
+      } else if (!ghlInvoiceId && studentNameRequired(biz) && !customerName) {
+        return res.status(400).json({ success: false, error: 'Enter the parent’s full name.' });
       }
 
       const sanitizedRef = description.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || businessId.slice(0, 12);
@@ -111,6 +123,8 @@ router.post(
         invoiceId: invoiceId || null,
         ghlInvoiceId: ghlInvoiceId || null,
         customerEmail: customerEmail || null,
+        studentName,
+        customerName: invoiceId ? null : customerName,
         retry: link ? { ...link, retriedBy: 'customer' } : null,
       });
 

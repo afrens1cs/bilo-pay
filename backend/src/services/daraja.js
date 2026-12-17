@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { stkParties, studentReference } = require('../lib/mpesaParties');
+const { cleanStudentName, invoiceStudents, insertTransaction } = require('../lib/studentName');
 const NodeCache = require('node-cache');
 const { config } = require('../config/daraja');
 const db = require('../config/db');
@@ -75,7 +76,7 @@ async function getTransaction(businessId, id) {
 }
 
 // `retry` links a new attempt to a failed one: { retryOf, rootCheckoutId, attempt, retriedBy }.
-async function initiateSTKPush({ phone, amount, accountRef, description, businessId, ghlLocationId, invoiceId, ghlInvoiceId, customerEmail, retry = null }) {
+async function initiateSTKPush({ phone, amount, accountRef, description, businessId, ghlLocationId, invoiceId, ghlInvoiceId, customerEmail, studentName: typedStudent = null, customerName = null, retry = null }) {
   const safeAmount = Math.floor(Number(amount));
   if (!Number.isInteger(safeAmount) || safeAmount < 1) {
     throw new Error('Amount must be a positive integer');
@@ -84,14 +85,22 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
   let parties = { transactionType: 'CustomerPayBillOnline', businessShortCode: config.shortcode, partyB: config.shortcode, accountReference: String(accountRef).slice(0, 12) };
   let passkey = config.passkey;
 
+  let studentLabel = null;
   const biz = await getBusinessCredentials(businessId);
   if (biz) {
     if (!biz.isActive) throw new Error(`Business ${businessId} is not active`);
-    // A Paybill with no fixed account number is paid to the student's name.
+    // Who the payment is for: the invoice's students, else the name the payer
+    // typed on the payment link. A Paybill with no fixed account number is
+    // paid to the (first) student's name.
     let studentName = null;
-    if (biz.accountType !== 'till' && !biz.accountNumber && invoiceId) {
+    if (invoiceId) {
       const inv = await db.one('select students from invoices where id = $1 and business_id = $2', [invoiceId, businessId]);
       studentName = studentReference(inv) || null;
+      studentLabel = invoiceStudents(inv) || null;
+    }
+    if (!studentLabel && typedStudent) {
+      studentLabel = cleanStudentName(typedStudent) || null;
+      studentName = studentLabel;
     }
     parties = stkParties(biz, { accountRef, studentName });
     if (biz.accountType !== 'till') accountRef = biz.accountNumber || parties.accountReference; // what the payer saw
@@ -143,7 +152,7 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
 
   // Record the attempt. Its id is the CheckoutRequestID, which is how the
   // callback finds it (no separate index needed).
-  await db.insert('transactions', {
+  await insertTransaction(db, {
     id: CheckoutRequestID,
     merchantRequestId: MerchantRequestID,
     phone: maskedPhone,
@@ -155,6 +164,8 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
     ghlInvoiceId: ghlInvoiceId || null,
     ghlContactId: null,
     customerEmail: customerEmail || null,
+    studentName: studentLabel,
+    customerName: customerName || null,
     // Full number, encrypted, only so the merchant can Retry this payment.
     phoneEnc: encrypt(normalizedPhone),
     retryOf: retry?.retryOf || null,

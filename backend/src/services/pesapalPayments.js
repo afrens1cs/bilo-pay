@@ -7,6 +7,7 @@
 // completed payment is never left out of the database.
 
 const db = require('../config/db');
+const { insertTransaction } = require('../lib/studentName');
 
 // Pesapal status → our row status. null = no final answer yet (INVALID / pending).
 // Pesapal codes: 0 INVALID, 1 COMPLETED, 2 FAILED, 3 REVERSED.
@@ -47,9 +48,9 @@ function providerExtras(status, trackingId, merchantRef) {
 }
 
 // Called right after Pesapal accepts the order. Idempotent on the tracking id.
-async function recordPesapalOrder({ trackingId, merchantRef, businessId, invoiceId, amount, description, parentName, parentEmail, parentPhone }) {
+async function recordPesapalOrder({ trackingId, merchantRef, businessId, invoiceId, amount, description, parentName, parentEmail, parentPhone, studentName = null }) {
   if (!trackingId) throw new Error('Pesapal order has no order_tracking_id');
-  await db.insert('transactions', {
+  await insertTransaction(db, {
     id: trackingId,
     businessId,
     source: 'pesapal',
@@ -62,6 +63,7 @@ async function recordPesapalOrder({ trackingId, merchantRef, businessId, invoice
     invoiceId: invoiceId || null,
     customerEmail: parentEmail || null,
     customerName: parentName || null,
+    studentName: studentName || null,
     providerData: { trackingId, merchantRef },
   }, { onConflict: 'do nothing', returning: null });
 }

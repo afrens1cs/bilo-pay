@@ -83,6 +83,7 @@ function toArchivedView(t) {
     phone: t.phone ? maskPhone(String(t.phone)) : null,
     receiptNumber: t.receiptNumber || null,
     accountRef: t.accountRef || null,
+    studentName: t.studentName || null,
     invoiceId: t.invoiceId || null,
     failureReason: h.reasonKey,
     failureLabel: t.failureLabel || null,

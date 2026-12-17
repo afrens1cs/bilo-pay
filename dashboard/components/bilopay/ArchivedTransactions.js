@@ -81,7 +81,10 @@ export default function ArchivedTransactions({ user, version, restoringId, onRes
             </div>
             {state.payments.map((p) => (
               <div role="row" key={p.id} className={`${COLS} py-4 border-b border-rule last:border-b-0`}>
-                <span role="cell" className="font-mono text-sm text-ink">{p.phone || '—'}</span>
+                <span role="cell" className="min-w-0">
+                  <span className="block font-mono text-sm text-ink">{p.phone || '—'}</span>
+                  {p.studentName && <span className="block mt-0.5 truncate text-xs text-muted" title={p.studentName}>{p.studentName}</span>}
+                </span>
                 <span role="cell" className="font-bold text-ink whitespace-nowrap">{kes(p.amount)}</span>
                 <span role="cell" className="min-w-0">
                   <StatusPill status={p.status} />
