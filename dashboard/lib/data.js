@@ -9,10 +9,16 @@ function rows({ data, error }) {
 
 const byBusiness = (businessId) => `business_id=eq.${businessId}`;
 
-// The 20 newest payments: the same rows the backend's chart stats use.
+// The 20 newest payments that aren't archived failures: the same rows the
+// backend's chart stats use (backend lib/txArchive.js ACTIVE_SQL). A failure
+// archived and later confirmed by M-Pesa is a success again and shows here.
 export async function fetchTransactions(businessId) {
-  return rows(await supabase().from('transactions').select('*')
-    .eq('business_id', businessId).order('created_at', { ascending: false }).limit(20));
+  const base = () => supabase().from('transactions').select('*')
+    .eq('business_id', businessId).order('created_at', { ascending: false }).limit(20);
+  const res = await base().or('archived_at.is.null,status.not.in.(failed,timed_out)');
+  // Database not migrated yet (no archived_at column): show every payment as before.
+  if (res.error && /archived_at/.test(res.error.message || '')) return rows(await base());
+  return rows(res);
 }
 
 // Newest 200 invoices, with the adjustment lists Firestore used to keep on each

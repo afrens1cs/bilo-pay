@@ -8,6 +8,7 @@ const { isYmd, nairobiYmd, addDays, diffDays } = require('../lib/dates');
 const { summarizeTransactions, statusOf, amountOf, isCounted, toDate } = require('../lib/txClassify');
 const { maskPhone } = require('../lib/phone');
 const { reasonForKey } = require('../lib/mpesaResultCodes');
+const { isArchived } = require('../lib/txArchive');
 
 const MAX_DAYS = 366;
 const MAX_ROWS = 10000;
@@ -63,6 +64,8 @@ function buildReport({ range, txns, refunds, invoices, invoiceNo = new Map(), bi
   const payments = counted.map((t) => {
     const d = toDate(t.createdAt);
     const st = statusOf(t);
+    const archived = isArchived(t);
+    const label = t.status === 'timed_out' ? 'Timed out' : STATUS_LABEL[st];
     return {
       id: t.id,
       date: dayOf(d), time: timeOf(d),
@@ -70,7 +73,8 @@ function buildReport({ range, txns, refunds, invoices, invoiceNo = new Map(), bi
       phone: t.phone ? maskPhone(String(t.phone)) : null, // stored pre-masked; last 4 only
       amount: amountOf(t),
       status: t.status === 'timed_out' ? 'timed_out' : st,
-      statusLabel: t.status === 'timed_out' ? 'Timed out' : STATUS_LABEL[st],
+      statusLabel: archived ? `${label} (archived)` : label,
+      archived,
       reason: st === 'failed' ? (t.failureLabel || reasonForKey(t.failureReason || 'unknown').label) : null,
       method: SOURCE_LABEL[t.source] || 'Other',
       invoiceId: t.invoiceId || null,

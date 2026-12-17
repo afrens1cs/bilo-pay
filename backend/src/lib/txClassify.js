@@ -6,6 +6,10 @@
 //  - 'duplicate' (a C2B notice for a payment the STK flow already recorded)
 //    is never counted or shown.
 //  - 'timed_out' counts with failed; unknown statuses count as pending.
+//  - Archived failures (lib/txArchive) still count as failed here, so financial
+//    reports keep the full history; `failed.archived` says how many were archived.
+
+const { isArchived } = require('./txArchive');
 
 const STATUSES = ['success', 'pending', 'failed'];
 
@@ -31,7 +35,7 @@ function toDate(v) {
 function summarizeTransactions(txns, refunds = []) {
   const rows = txns.filter(isCounted);
   const bucket = () => ({ count: 0, amount: 0 });
-  const s = { collected: bucket(), matched: bucket(), unmatched: bucket(), pending: bucket(), failed: bucket(), attempts: rows.length };
+  const s = { collected: bucket(), matched: bucket(), unmatched: bucket(), pending: bucket(), failed: { ...bucket(), archived: bucket() }, attempts: rows.length };
   for (const t of rows) {
     const st = statusOf(t);
     const a = amountOf(t);
@@ -41,6 +45,7 @@ function summarizeTransactions(txns, refunds = []) {
       b.count++; b.amount += a;
     } else {
       s[st].count++; s[st].amount += a;
+      if (st === 'failed' && isArchived(t)) { s.failed.archived.count++; s.failed.archived.amount += a; }
     }
   }
   const live = refunds.filter((r) => r.status !== 'cancelled');

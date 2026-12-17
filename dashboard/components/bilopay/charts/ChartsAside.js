@@ -19,7 +19,8 @@ function Skeleton() {
 // and stays in view (sticky) while the transactions table scrolls; if the stack
 // is taller than the window it scrolls on its own so no chart is unreachable.
 // `refreshKey` changes whenever a payment changes, so the charts follow the live table.
-export default function ChartsAside({ user, heroTotal, refreshKey, onRetry, retryingId }) {
+// `actions`: payment actions passed through to Needs attention (retry, archive, details…).
+export default function ChartsAside({ user, heroTotal, refreshKey, onRetry, retryingId, actions = {} }) {
   const { data, error, loading, retry } = useDashboardStats(user, refreshKey);
 
   return (
@@ -46,7 +47,7 @@ export default function ChartsAside({ user, heroTotal, refreshKey, onRetry, retr
           <OutcomesDonut outcomes={data.outcomes} count={data.totals.count} />
           <PaymentsPerDayChart perDay={data.perDay} />
           <NeedsAttention attention={data.attention} outcomes={data.outcomes} count={data.totals.count}
-            onRetry={onRetry} retryingId={retryingId} />
+            archivedCount={data.archived?.failed || 0} onRetry={onRetry} retryingId={retryingId} {...actions} />
         </>
       )}
     </aside>

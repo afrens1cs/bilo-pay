@@ -27,6 +27,9 @@ import { todayYmd, fmtDate } from '@/components/bilopay/format';
 import ReportsTab from '@/components/bilopay/reports/ReportsTab';
 import ReconciliationCard from '@/components/bilopay/reports/ReconciliationCard';
 import LinksQrTab, { ScanToPayCard } from '@/components/bilopay/qr/LinksQrTab';
+import ArchivedTransactions from '@/components/bilopay/ArchivedTransactions';
+import { ArchiveDialog, NewNumberDialog, TxDetailsDialog } from '@/components/bilopay/TxDialogs';
+import { canRetry, isArchivableTx, isArchivedTx } from '@/components/bilopay/format';
 import { FormAlert } from '@/components/bilopay/auth/FormBits';
 
 const BASE_URL = process.env.NEXT_PUBLIC_PAYMENT_BASE_URL || '';
@@ -1274,21 +1277,106 @@ function InvoiceStatusBadge({ statusKey, label }) {
 
 // ── Overview tab ──────────────────────────────────────────────────────────────
 
-function OverviewTab({ user, biz, txns, showToast, onOpenInvoices, onOpenTab }) {
+function OverviewTab({ user, biz, txns: liveTxns, showToast, onOpenInvoices, onOpenTab }) {
   const paymentUrl   = user ? `${BASE_URL}/pay?businessId=${user.uid}` : '';
   const [retryingId, setRetryingId] = useState(null);
-  const refreshKey = txns.map((t) => `${t.id}:${t.status}`).join('|');
+  const [txFilter, setTxFilter] = useState('all');
+  // Payment dialogs: { kind: 'archive' | 'number' | 'details', tx }.
+  const [dialog, setDialog] = useState(null);
+  const [dialogBusy, setDialogBusy] = useState(false);
+  const [dialogError, setDialogError] = useState(null);
+  const [restoringId, setRestoringId] = useState(null);
+  // Hidden at once after archiving, before the live list catches up.
+  const [hiddenIds, setHiddenIds] = useState(() => new Set());
+  // Bumped after every archive / restore: reloads the charts and the Archived list.
+  const [archiveVersion, setArchiveVersion] = useState(0);
+
+  // A payment confirmed by M-Pesa after it was archived is a normal payment again.
+  const txns = liveTxns.filter((t) => !(hiddenIds.has(t.id) && t.status !== 'success') && !isArchivedTx(t));
+  const refreshKey = `${txns.map((t) => `${t.id}:${t.status}`).join('|')}#${archiveVersion}`;
+  const findTx = (id) => liveTxns.find((t) => t.id === id) || null;
+
+  const openDialog = (kind, tx) => { setDialogError(null); setDialog({ kind, tx }); };
+  const closeDialog = () => { if (!dialogBusy) setDialog(null); };
 
   // Re-sends the M-Pesa prompt for a failed payment (a new, linked attempt).
-  async function retry(tx) {
-    if (!tx?.id || retryingId) return;
+  // A timed-out one is checked with M-Pesa first (server side).
+  async function retry(tx, phone = null) {
+    if (!tx?.id || retryingId) return false;
     setRetryingId(tx.id);
     try {
-      await apiFetch(user, `/api/payments/${encodeURIComponent(tx.id)}/retry`, { method: 'POST' });
-      showToast('M-Pesa prompt sent again. Ask the customer to check their phone');
+      await apiFetch(user, `/api/payments/${encodeURIComponent(tx.id)}/retry`, { method: 'POST', body: phone ? { phone } : {} });
+      showToast(phone ? 'M-Pesa prompt sent to the new number' : 'M-Pesa prompt sent again. Ask the customer to check their phone');
+      return true;
     } catch (err) {
-      showToast(err.message || 'Couldn’t send the prompt', 'error');
+      if (phone) setDialogError(err.message || 'Couldn’t send the prompt');
+      else showToast(err.message || 'Couldn’t send the prompt', 'error');
+      return false;
     } finally { setRetryingId(null); }
+  }
+
+  async function retryNewNumber(phone) {
+    setDialogBusy(true);
+    const ok = await retry(dialog.tx, phone);
+    setDialogBusy(false);
+    if (ok) setDialog(null);
+  }
+
+  async function archive(reason) {
+    const tx = dialog?.tx;
+    if (!tx?.id) return;
+    setDialogBusy(true); setDialogError(null);
+    try {
+      await apiFetch(user, `/api/payments/${encodeURIComponent(tx.id)}/archive`, { method: 'PATCH', body: { reason } });
+      setHiddenIds((prev) => new Set(prev).add(tx.id));
+      setArchiveVersion((n) => n + 1);
+      setDialog(null);
+      showToast('Payment archived. Find it under Archived');
+    } catch (err) {
+      setDialogError(err.message || 'Couldn’t archive the payment');
+    } finally { setDialogBusy(false); }
+  }
+
+  async function restore(p) {
+    if (!p?.id || restoringId) return;
+    setRestoringId(p.id);
+    try {
+      await apiFetch(user, `/api/payments/${encodeURIComponent(p.id)}/restore`, { method: 'PATCH' });
+      setHiddenIds((prev) => { const next = new Set(prev); next.delete(p.id); return next; });
+      setArchiveVersion((n) => n + 1);
+      if (dialog?.tx?.id === p.id) setDialog(null);
+      showToast('Payment restored to your dashboard');
+    } catch (err) {
+      showToast(err.message || 'Couldn’t restore the payment', 'error');
+    } finally { setRestoringId(null); }
+  }
+
+  const actions = {
+    findTx,
+    onRetryNewNumber: (tx) => openDialog('number', tx),
+    onArchive: (tx) => openDialog('archive', tx),
+    onDetails: (tx) => openDialog('details', tx),
+    onOpenSettings: () => onOpenTab('settings'),
+    onShowArchived: () => {
+      setTxFilter('archived');
+      document.getElementById('transactions')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+  };
+
+  // Footer buttons for the details dialog.
+  function detailActions(tx) {
+    if (tx.archivedView || isArchivedTx(tx)) {
+      return <button type="button" onClick={() => restore(tx)} disabled={restoringId === tx.id} className={ui.primary}>{restoringId === tx.id ? 'Restoring…' : 'Restore'}</button>;
+    }
+    return (<>
+      {isArchivableTx(tx) && <button type="button" onClick={() => openDialog('archive', tx)} className={ui.secondary}>Archive</button>}
+      {canRetry(tx) && (
+        <button type="button" disabled={retryingId === tx.id} className={ui.primary}
+          onClick={async () => { if (await retry(tx)) setDialog(null); }}>
+          {retryingId === tx.id ? 'Sending…' : 'Retry'}
+        </button>
+      )}
+    </>);
   }
   const successCount = txns.filter((t) => t.status === 'success').length;
   const totalAmount  = txns.filter((t) => t.status === 'success').reduce((s, t) => s + (t.amount || 0), 0);
@@ -1309,13 +1397,25 @@ function OverviewTab({ user, biz, txns, showToast, onOpenInvoices, onOpenTab }) 
         <ScanToPayCard biz={biz} paymentUrl={paymentUrl} onOpen={() => onOpenTab('links')} showToast={showToast} />
       </div>
 
-      <ChartsAside user={user} heroTotal={totalAmount} refreshKey={refreshKey} onRetry={retry} retryingId={retryingId} />
+      <ChartsAside user={user} heroTotal={totalAmount} refreshKey={refreshKey} onRetry={(tx) => retry(tx)} retryingId={retryingId} actions={actions} />
 
       <div className="min-w-0 space-y-6 xl:col-start-1 xl:row-start-3 xl:self-start">
         <InvoicesRemindersCard user={user} showToast={showToast} onOpen={onOpenInvoices} />
         <ReconciliationCard user={user} showToast={showToast} onOpen={() => onOpenTab('reports')} refreshKey={refreshKey} />
-        <TransactionTable txns={txns} onRetry={retry} retryingId={retryingId} />
+        <TransactionTable txns={txns} filter={txFilter} onFilter={setTxFilter} retryingId={retryingId}
+          onRetry={(tx) => retry(tx)} onRetryNewNumber={actions.onRetryNewNumber} onArchive={actions.onArchive} onDetails={actions.onDetails}
+          archivedPanel={<ArchivedTransactions user={user} version={archiveVersion} restoringId={restoringId} onRestore={restore} onDetails={actions.onDetails} />} />
       </div>
+
+      {dialog?.kind === 'archive' && (
+        <ArchiveDialog tx={dialog.tx} busy={dialogBusy} error={dialogError} onConfirm={archive} onClose={closeDialog} />
+      )}
+      {dialog?.kind === 'number' && (
+        <NewNumberDialog tx={dialog.tx} busy={dialogBusy} error={dialogError} onConfirm={retryNewNumber} onClose={closeDialog} />
+      )}
+      {dialog?.kind === 'details' && (
+        <TxDetailsDialog tx={dialog.tx} onClose={closeDialog} actions={detailActions(dialog.tx)} />
+      )}
     </div>
   );
 }
@@ -1839,6 +1939,7 @@ function PaymentSection({ user, biz }) {
             <label htmlFor="mpesa-account" className="block text-xs font-medium text-muted mb-1">Account Number <span className="text-muted font-normal">(optional)</span></label>
             <input id="mpesa-account" value={form.accountNumber} onChange={(e) => setForm((f) => ({ ...f, accountNumber: e.target.value }))} placeholder="STUDENT’S FULL NAME"
               className="w-full px-3 py-3 text-sm text-ink placeholder:text-muted border border-line rounded-[14px] focus:ring-[3px] focus:ring-lime focus:border-forest outline-none" />
+            <p className="text-xs text-muted mt-1">Leave blank: the Account No. is then the STUDENT’S FULL NAME from each invoice (M-Pesa keeps the first 12 characters). Fill in only if every payment goes to one account, like a bank account.</p>
           </div>
         )}
         <div>
@@ -1939,7 +2040,6 @@ function IntegrationsSection({ user }) {
                 </button>
               </>}
         </div>
-            <p className="text-xs text-muted mt-1">Leave blank: the Account No. is then the STUDENT’S FULL NAME from each invoice (M-Pesa keeps the first 12 characters). Fill in only if every payment goes to one account, like a bank account.</p>
       )}
 
       <AcuemevoIntegration user={user} />

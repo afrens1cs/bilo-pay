@@ -1,9 +1,12 @@
 // Chart data for the merchant Overview. Pure function over the same transactions
-// the dashboard shows (the business's 20 newest transactions), so every total here
-// matches the hero card exactly. Only status === 'success' counts as collected.
+// the dashboard shows (the business's 20 newest transactions that aren't
+// archived failures), so every total here matches the hero card exactly. Only
+// status === 'success' counts as collected. Archived failures are not active
+// failures: they are left out here and reported as `archived` (lib/txArchive).
 
 const { reasonForKey } = require('../lib/mpesaResultCodes');
 const { statusOf, amountOf, toDate, isCounted, summarizeTransactions } = require('../lib/txClassify');
+const { isArchived, handlingFor } = require('../lib/txArchive');
 
 const TZ = 'Africa/Nairobi';
 const RANGES = [7, 30, 90];
@@ -32,10 +35,15 @@ function attentionReason(r) {
 }
 
 // Whether the merchant can press Retry (mirrors services/paymentRetry checks).
-const canRetry = (r) => r._status === 'failed' && r.source === 'stk_push' && !!r.phoneEnc
+const canRetry = (r) => r._status === 'failed' && r.source === 'stk_push' && !!r.phoneEnc && !isArchived(r)
+  && handlingFor(r).retry !== 'no'
   && (r.attempt || 1) <= MAX_RETRIES && !r.latestRetryId && !(r.retryCount > 0);
 
-function buildDashboardStats(txns, { now = new Date() } = {}) {
+// `archivedCount`: the business's archived failures (all time), shown as a
+// separate number. Any archived failure passed in is left out of the active
+// figures too, so the result never depends on how the rows were queried.
+function buildDashboardStats(allTxns, { now = new Date(), archivedCount = 0 } = {}) {
+  const txns = allTxns.filter((t) => !isArchived(t));
   // A C2B notice for a payment the STK flow already recorded is a duplicate of
   // it: never counted, never shown.
   const rows = txns.filter(isCounted)
@@ -89,13 +97,20 @@ function buildDashboardStats(txns, { now = new Date() } = {}) {
       status: r.status === 'timed_out' ? 'timed_out' : r._status,
       reason: attentionReason(r),
       retryable: canRetry(r),
+      // How to treat it (lib/txArchive): archive, retry / verify, settings flag.
+      reasonKey: r._status === 'failed' ? handlingFor(r).reasonKey : null,
+      archivable: r._status === 'failed',
+      verifyBeforeRetry: r.status === 'timed_out',
+      flag: r._status === 'failed' ? handlingFor(r).flag || null : null,
       createdAt: r._date ? r._date.toISOString() : null,
     }));
 
   // Rows without a date can't be placed on a timeline; say so rather than hide it.
   const undated = rows.filter((r) => !r._date).length;
 
-  return { totals, outcomes, collections, collectionsTotal, perDay, attention, undated, timeZone: TZ, generatedAt: now.toISOString() };
+  const archived = { failed: Math.max(0, Number(archivedCount) || 0) };
+
+  return { totals, outcomes, archived, collections, collectionsTotal, perDay, attention, undated, timeZone: TZ, generatedAt: now.toISOString() };
 }
 
 module.exports = { buildDashboardStats, RANGES };

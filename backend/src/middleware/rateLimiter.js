@@ -13,5 +13,8 @@ const baseOptions = {
 const initiateRateLimit = rateLimit({ ...baseOptions, max: 5 });
 const queryRateLimit = rateLimit({ ...baseOptions, max: 10 });
 const paymentRateLimit = rateLimit({ ...baseOptions, max: 10 });
+// Signed-in dashboard reads and bookkeeping (archive / restore / stats): a merchant
+// tidying up a list makes several calls a minute, each followed by a stats refresh.
+const merchantRateLimit = rateLimit({ ...baseOptions, max: 60 });
 
-module.exports = { initiateRateLimit, queryRateLimit, paymentRateLimit };
+module.exports = { initiateRateLimit, queryRateLimit, paymentRateLimit, merchantRateLimit };

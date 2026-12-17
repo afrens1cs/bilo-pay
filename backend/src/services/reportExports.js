@@ -22,6 +22,7 @@ function summaryRows(r) {
     ['  Not matched to an invoice', s.unmatched.count, s.unmatched.amount],
     ['Pending', s.pending.count, s.pending.amount],
     ['Failed / timed out', s.failed.count, s.failed.amount],
+    ...(s.failed.archived?.count ? [['  Of which archived', s.failed.archived.count, s.failed.archived.amount]] : []),
     ['Refunded', s.refunded.count, s.refunded.amount],
     ['Refunds still to send', s.refunded.pendingCount, s.refunded.pendingAmount],
     ['Net collected', '', s.net],
@@ -84,6 +85,7 @@ function toPdf(r) {
       ['Not matched to an invoice', s.unmatched.count, s.unmatched.amount],
       ['Pending', s.pending.count, s.pending.amount],
       ['Failed / timed out', s.failed.count, s.failed.amount],
+      ...(s.failed.archived?.count ? [['Of which archived', s.failed.archived.count, s.failed.archived.amount]] : []),
       ['Refunded', s.refunded.count, -s.refunded.amount],
       ['Net collected', '', s.net, true],
     ];

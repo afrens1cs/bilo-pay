@@ -32,7 +32,7 @@ test('summary: only successes are collected; duplicates never counted; matched v
   assert.deepEqual(s.collected, { count: 2, amount: 6200 });
   assert.deepEqual(s.matched, { count: 1, amount: 5000 });
   assert.deepEqual(s.unmatched, { count: 1, amount: 1200 });
-  assert.deepEqual(s.failed, { count: 2, amount: 3700 });
+  assert.deepEqual(s.failed, { count: 2, amount: 3700, archived: { count: 0, amount: 0 } });
   assert.deepEqual(s.pending, { count: 2, amount: 500 }); // unknown status counts as pending
   assert.equal(s.attempts, 6);
   assert.equal(s.matched.amount + s.unmatched.amount, s.collected.amount);
