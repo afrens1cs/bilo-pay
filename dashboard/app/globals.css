@@ -44,10 +44,44 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
+  /* The page never scrolls sideways: wide tables scroll inside their own box.
+     `clip` (not `hidden`) keeps the sticky sidebar working. */
+  overflow-x: clip;
 }
+
+/* Screen-reader-only text is absolutely positioned; inside a scrolling table
+   with no positioned ancestor it lands at its natural x (e.g. 600px) and
+   widens the whole page, leaving a blank strip on the right on phones.
+   Pinning it to the left keeps it inside the screen. */
+.sr-only { left: 0; }
 
 /* Lime focus ring for keyboard users across the app */
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 3px solid var(--color-lime);
   outline-offset: 2px;
+}
+
+/* ── Auto-filling card grid ─────────────────────────────────────────────────
+   1 → 2 → 3 columns from the width of the nearest @container (not the window),
+   rows stretch to the tallest card, and the last card widens to take any
+   empty columns on its row, so the right-hand side never sits empty. */
+@layer components {
+  .fill-grid {
+    display: grid;
+    gap: 1.5rem;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .fill-grid > * { min-width: 0; }
+  @container (min-width: 900px) {
+    .fill-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fill-grid > .fill-wide { grid-column: 1 / -1; }
+    .fill-grid > :last-child:nth-child(odd of :not(.fill-wide)) { grid-column: 1 / -1; }
+  }
+  @container (min-width: 1640px) {
+    .fill-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .fill-grid > :last-child:nth-child(odd of :not(.fill-wide)) { grid-column: auto; }
+    .fill-grid > :last-child:nth-child(3n + 1 of :not(.fill-wide)) { grid-column: 1 / -1; }
+    .fill-grid > :last-child:nth-child(3n + 2 of :not(.fill-wide)) { grid-column: span 2; }
+  }
 }

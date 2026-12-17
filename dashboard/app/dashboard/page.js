@@ -1396,7 +1396,7 @@ function OverviewTab({ user, biz, txns: liveTxns, showToast, onOpenInvoices, onO
         <ScanToPayCard biz={biz} paymentUrl={paymentUrl} onOpen={() => onOpenTab('links')} showToast={showToast} />
       </div>
 
-      <div className="@container min-w-0"><div className="grid gap-6 grid-cols-1 @min-[1000px]:grid-cols-2 items-start">
+      <div className="@container min-w-0"><div className="grid gap-6 grid-cols-1 @min-[1000px]:grid-cols-2 items-stretch [&>*]:min-w-0">
         <InvoicesRemindersCard user={user} showToast={showToast} onOpen={onOpenInvoices} />
         <ReconciliationCard user={user} showToast={showToast} onOpen={() => onOpenTab('reports')} refreshKey={refreshKey} />
       </div></div>

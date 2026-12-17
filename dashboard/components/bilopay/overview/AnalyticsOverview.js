@@ -65,8 +65,8 @@ export default function AnalyticsOverview({ user, refreshKey, attentionActions =
       {data && (
         <div className={`space-y-6 transition-opacity ${loading ? 'opacity-60' : ''}`}>
           <KpiCards cards={data.cards} />
-          <div className="grid gap-6 grid-cols-1 @min-[900px]:grid-cols-2 @min-[1640px]:grid-cols-3 items-start">
-            <div className="@min-[900px]:col-span-2 @min-[1640px]:col-span-3">
+          <div className="fill-grid">
+            <div className="fill-wide">
               <CollectionsExpensesChart series={data.series} range={data.range} hasExpenses={data.cards.expenses.available} />
             </div>
             <SurplusChart surplus={data.surplus} today={data.today} />
