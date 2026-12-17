@@ -12,7 +12,7 @@ const { summarizeTransactions } = require('../../src/lib/txClassify');
 const { buildDashboardStats } = require('../../src/services/dashboardStats');
 const { buildReport, parseRange } = require('../../src/services/reports');
 const { validateRefund, refundable } = require('../../src/services/refunds');
-const { stkParties, stkQueryShortcode } = require('../../src/lib/mpesaParties');
+const { stkParties, stkQueryShortcode, toAccountReference, studentReference } = require('../../src/lib/mpesaParties');
 const { toCsv, toXlsx, toPdf } = require('../../src/services/reportExports');
 const { crc32 } = require('../../src/lib/xlsx');
 
@@ -104,6 +104,19 @@ test('STK parties: Paybill uses the account number; Till uses store + till', () 
     { transactionType: 'CustomerBuyGoodsOnline', businessShortCode: '7012345', partyB: '5512238', accountReference: 'BH-2026-0001' });
   assert.equal(stkParties({ accountType: 'till', shortcode: '5512238' }).businessShortCode, '5512238');
   assert.equal(stkQueryShortcode({ accountType: 'till', shortcode: '5512238', storeNumber: '7012345' }), '7012345');
+});
+
+test('STK parties: a Paybill without an account number is paid to the student name', () => {
+  const paybill = { accountType: 'paybill', shortcode: '4122761', accountNumber: null };
+  assert.equal(stkParties(paybill, { accountRef: 'BH20260004', studentName: 'Amani Otieno' }).accountReference, 'Amani Otieno');
+  assert.equal(stkParties(paybill, { accountRef: 'BH20260004', studentName: 'Wanjiru-Kamau, Grace' }).accountReference, 'Wanjiru Kama'); // 12 chars max
+  assert.equal(stkParties(paybill, { accountRef: 'BH20260004', studentName: '  ' }).accountReference, 'BH20260004'); // no student: invoice ref
+  assert.equal(stkParties({ ...paybill, accountNumber: 'DCK' }, { studentName: 'Amani Otieno' }).accountReference, 'DCK'); // fixed account wins
+  assert.equal(stkParties({ accountType: 'till', shortcode: '5512238' }, { accountRef: 'INV1', studentName: 'Amani' }).accountReference, 'INV1');
+  assert.equal(toAccountReference('  José  N.  Mwangi '), 'Jos N Mwangi');
+  assert.equal(studentReference({ students: [{ studentName: '' }, { studentName: 'Baraka Ochieng' }] }), 'Baraka Ochie');
+  assert.equal(studentReference({ students: [] }), '');
+  assert.equal(studentReference(null), '');
 });
 
 // ── Export files ─────────────────────────────────────────────────────────────

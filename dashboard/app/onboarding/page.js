@@ -83,7 +83,6 @@ export default function OnboardingPage() {
     const label = form.accountType === 'till' ? 'Till number' : 'Paybill number';
     const valid = check([
       ['shortcode', form.shortcode.trim(), `Enter your ${label.toLowerCase()}.`],
-      ...(form.accountType === 'paybill' ? [['accountNumber', form.accountNumber.trim(), 'Enter the account number customers pay to.']] : []),
       ['passkey', form.passkey.trim(), 'Enter your Daraja passkey.'],
     ]);
     if (!valid) return;
@@ -185,8 +184,8 @@ export default function OnboardingPage() {
             )}
             {form.accountType === 'paybill' && (
               <TextField id="accountNumber" name="accountNumber" icon={HashIcon} mono inputRef={accountNumberRef}
-                label={<>Account number<Req /></>} aria-required="true" autoComplete="off" placeholder="e.g. 2047815854"
-                hint={fe.accountNumber ? undefined : 'The account customers pay to on your Paybill'}
+                label={<>Account number<Optional /></>} autoComplete="off" placeholder="STUDENT’S FULL NAME"
+                hint={fe.accountNumber ? undefined : 'Leave blank: the Account No. is then the STUDENT’S FULL NAME from each invoice. Fill in only for one fixed account, like a bank account.'}
                 value={form.accountNumber} onChange={set('accountNumber')} error={fe.accountNumber} />
             )}
             <PasswordField id="passkey" name="passkey" inputRef={passkeyRef}

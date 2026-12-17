@@ -4,7 +4,9 @@ export default function MpesaSetupCard({ type, shortcode, accountNumber }) {
   const rows = [
     ['Type', type, false],
     ['Shortcode', shortcode, true],
-    ...(accountNumber ? [['Account no.', accountNumber, true]] : []),
+    // A Paybill with no fixed account number is paid to each student's name.
+    ...(accountNumber ? [['Account no.', accountNumber, true]]
+      : type === 'paybill' ? [['Account no.', 'STUDENT’S FULL NAME', false]] : []),
   ];
   return (
     <section className="rounded-[24px] bg-card border border-line p-7 flex-[2_1_260px] min-w-0">
@@ -18,7 +20,7 @@ export default function MpesaSetupCard({ type, shortcode, accountNumber }) {
         {rows.map(([k, v, mono]) => (
           <div key={k} className="flex items-center justify-between gap-4 py-3">
             <dt className="text-sm text-muted">{k}</dt>
-            <dd className={`text-ink font-medium text-right truncate ${mono ? 'font-mono text-sm' : 'capitalize'}`}>{v || '—'}</dd>
+            <dd className={`text-ink font-medium text-right truncate ${mono ? 'font-mono text-sm' : k === 'Type' ? 'capitalize' : ''}`}>{v || '—'}</dd>
           </div>
         ))}
       </dl>

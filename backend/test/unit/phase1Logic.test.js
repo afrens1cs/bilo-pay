@@ -72,7 +72,7 @@ test('M-Pesa credentials are validated', () => {
   assert.equal(validateMpesaInput({ shortcode: '5512238', accountType: 'till' }).passkey, null); // keep stored passkey
   assert.throws(() => validateMpesaInput({ shortcode: '12', accountType: 'paybill', accountNumber: 'A' }), CredentialsError);
   assert.throws(() => validateMpesaInput({ shortcode: '174379', accountType: 'bank' }), CredentialsError);
-  assert.throws(() => validateMpesaInput({ shortcode: '174379', accountType: 'paybill' }), /account number/);
+  assert.equal(validateMpesaInput({ shortcode: '174379', accountType: 'paybill', accountNumber: '  ' }).accountNumber, null); // blank = student's name
   assert.throws(() => validateMpesaInput({ shortcode: '174379', accountType: 'till', passkey: 'short' }), CredentialsError);
 });
 

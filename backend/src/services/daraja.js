@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { stkParties } = require('../lib/mpesaParties');
+const { stkParties, studentReference } = require('../lib/mpesaParties');
 const NodeCache = require('node-cache');
 const { config } = require('../config/daraja');
 const db = require('../config/db');
@@ -87,8 +87,14 @@ async function initiateSTKPush({ phone, amount, accountRef, description, busines
   const biz = await getBusinessCredentials(businessId);
   if (biz) {
     if (!biz.isActive) throw new Error(`Business ${businessId} is not active`);
-    parties = stkParties(biz, { accountRef });
-    if (biz.accountType !== 'till' && biz.accountNumber) accountRef = biz.accountNumber; // stored as before
+    // A Paybill with no fixed account number is paid to the student's name.
+    let studentName = null;
+    if (biz.accountType !== 'till' && !biz.accountNumber && invoiceId) {
+      const inv = await db.one('select students from invoices where id = $1 and business_id = $2', [invoiceId, businessId]);
+      studentName = studentReference(inv) || null;
+    }
+    parties = stkParties(biz, { accountRef, studentName });
+    if (biz.accountType !== 'till') accountRef = biz.accountNumber || parties.accountReference; // what the payer saw
     passkey = biz.passkey;
     console.log(`[Daraja] Using business credentials: ${businessId} shortcode=${parties.businessShortCode} type=${parties.transactionType}`);
   } else {

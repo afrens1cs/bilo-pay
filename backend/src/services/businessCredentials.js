@@ -15,7 +15,6 @@ function validateMpesaInput({ shortcode, passkey, accountType, accountNumber, st
   if (!/^\d{5,10}$/.test(sc)) throw new CredentialsError('Enter a valid shortcode (5 to 10 digits).');
   if (!['paybill', 'till'].includes(accountType)) throw new CredentialsError('Account type must be Paybill or Till.');
   const acc = String(accountNumber ?? '').trim();
-  if (accountType === 'paybill' && !acc) throw new CredentialsError('Enter the account number customers pay to.');
   if (acc.length > 40) throw new CredentialsError('Account number is too long.');
   const pk = passkey == null ? '' : String(passkey).trim();
   if (pk && (pk.length < 10 || pk.length > 200)) throw new CredentialsError('That passkey doesn’t look right.');
@@ -23,7 +22,8 @@ function validateMpesaInput({ shortcode, passkey, accountType, accountNumber, st
   if (accountType === 'till' && store && !/^\d{5,10}$/.test(store)) throw new CredentialsError('Enter a valid store number (5 to 10 digits), or leave it blank.');
   return {
     shortcode: sc, passkey: pk || null, accountType,
-    accountNumber: accountType === 'paybill' ? acc : (acc || null),
+    // Paybill with no account number: each payment uses the student's name.
+    accountNumber: acc || null,
     storeNumber: accountType === 'till' ? (store || null) : null,
   };
 }

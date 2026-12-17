@@ -9,7 +9,7 @@ export default function LinksQrTab({ biz, paymentUrl, showToast }) {
   const [busy, setBusy] = useState(false);
   const svg = useMemo(() => (paymentUrl ? qrSvg(paymentUrl, { size: 320, title: `Scan to pay ${biz?.name || ''}` }) : ''), [paymentUrl, biz?.name]);
   const name = biz?.name || 'Your business';
-  const payLabel = biz?.shortcode ? (biz.accountType === 'till' ? `Or pay to Till ${biz.shortcode}` : `Or pay to Paybill ${biz.shortcode}${biz.accountNumber ? `, account ${biz.accountNumber}` : ''}`) : null;
+  const payLabel = biz?.shortcode ? (biz.accountType === 'till' ? `Or pay to Till ${biz.shortcode}` : `Or pay to Paybill ${biz.shortcode}${biz.accountNumber ? `, Account No. ${biz.accountNumber}` : ', Account No.: STUDENT’S FULL NAME'}`) : null;
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bilopay';
 
   async function png() {
@@ -64,7 +64,7 @@ export function ScanToPayCard({ biz, paymentUrl, onOpen, showToast }) {
   if (!paymentUrl) return null;
   function print() {
     try {
-      const payLabel = biz?.shortcode ? (biz.accountType === 'till' ? `Or pay to Till ${biz.shortcode}` : `Or pay to Paybill ${biz.shortcode}${biz.accountNumber ? `, account ${biz.accountNumber}` : ''}`) : null;
+      const payLabel = biz?.shortcode ? (biz.accountType === 'till' ? `Or pay to Till ${biz.shortcode}` : `Or pay to Paybill ${biz.shortcode}${biz.accountNumber ? `, Account No. ${biz.accountNumber}` : ', Account No.: STUDENT’S FULL NAME'}`) : null;
       printQrSheet({ svg: qrSvg(paymentUrl, { size: 600 }), businessName: biz?.name || 'Your business', payLabel, url: paymentUrl });
     } catch (e) { showToast?.(e.message, 'error'); }
   }

@@ -1836,8 +1836,8 @@ function PaymentSection({ user, biz }) {
         )}
         {form.accountType === 'paybill' && (
           <div>
-            <label className="block text-xs font-medium text-muted mb-1">Account Number</label>
-            <input value={form.accountNumber} onChange={(e) => setForm((f) => ({ ...f, accountNumber: e.target.value }))} placeholder="Shown on STK prompt"
+            <label htmlFor="mpesa-account" className="block text-xs font-medium text-muted mb-1">Account Number <span className="text-muted font-normal">(optional)</span></label>
+            <input id="mpesa-account" value={form.accountNumber} onChange={(e) => setForm((f) => ({ ...f, accountNumber: e.target.value }))} placeholder="STUDENT’S FULL NAME"
               className="w-full px-3 py-3 text-sm text-ink placeholder:text-muted border border-line rounded-[14px] focus:ring-[3px] focus:ring-lime focus:border-forest outline-none" />
           </div>
         )}
@@ -1939,6 +1939,7 @@ function IntegrationsSection({ user }) {
                 </button>
               </>}
         </div>
+            <p className="text-xs text-muted mt-1">Leave blank: the Account No. is then the STUDENT’S FULL NAME from each invoice (M-Pesa keeps the first 12 characters). Fill in only if every payment goes to one account, like a bank account.</p>
       )}
 
       <AcuemevoIntegration user={user} />
